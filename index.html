@@ -1,0 +1,1404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#020617" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <title>Finance Cockpit</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 antialiased min-h-screen">
+
+  <div class="max-w-6xl mx-auto p-3.5 sm:p-6 space-y-4">
+
+    <!-- Top App Bar -->
+    <header class="flex flex-col gap-3 pb-3.5 border-b border-slate-800">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5">
+          <img src="icon.svg" alt="" class="w-8 h-8 rounded-lg" />
+          <div>
+            <div class="flex items-center gap-2">
+              <h1 id="appTitle" class="text-lg sm:text-xl font-bold tracking-tight">Finance Cockpit</h1>
+              <span id="syncPill" class="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-400">Not Paired</span>
+            </div>
+            <p id="appSub" class="text-xs text-slate-400">Pair once with your private Google Sheet bridge to load live data</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <div id="scopeToggle" class="hidden inline-flex bg-slate-900 border border-slate-800 rounded-lg p-0.5 gap-0.5"></div>
+          <button onclick="syncLive(true)" id="btnRefresh" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">↻ Sync</button>
+          <button onclick="toggleSettings()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300" title="Connection & Partner Share">⚙️</button>
+        </div>
+      </div>
+
+      <!-- Primary Navigation Tabs (Landing = Clean Expenses & Cashflow; Deep Dives Separate) -->
+      <div id="navStrip" class="hidden flex items-center justify-between flex-wrap gap-2">
+        <div id="mainTabs" class="flex gap-1 overflow-x-auto whitespace-nowrap bg-slate-900 border border-slate-800 rounded-xl p-1"></div>
+        <div id="subControls" class="flex flex-wrap items-center gap-1.5"></div>
+      </div>
+    </header>
+
+    <!-- Settings / Pairing Drawer -->
+    <section id="settingsPanel" class="hidden bg-slate-900 border border-slate-700 rounded-xl p-4 sm:p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold">Private Google Sheet Connection &amp; Partner Sharing</h2>
+        <button onclick="toggleSettings()" class="text-xs text-slate-400 hover:text-slate-200">✕ Close</button>
+      </div>
+      <p class="text-xs text-slate-400">Your financial data is never stored on GitHub. Your browser fetches live JSON directly from your private Google Sheet Apps Script bridge using your 256-bit token.</p>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div>
+          <label class="block text-slate-400 mb-1">Apps Script Web App URL (ends with <code>/exec</code>)</label>
+          <input id="inpBridge" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1">Secret Token</label>
+          <input id="inpToken" type="password" placeholder="64-character token from printMagicSetupLink()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 pt-1">
+        <button onclick="saveCredentials()" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white">Save &amp; Connect</button>
+        <button onclick="copyPartnerLink()" id="btnShareLink" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30">📲 Copy 1-Tap Pairing Link for Partner</button>
+        <button onclick="disconnectBridge()" class="px-3 py-2 rounded-lg text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 ml-auto">Disconnect Device</button>
+      </div>
+      <div id="shareCopiedMsg" class="hidden text-xs text-emerald-400 font-medium"></div>
+    </section>
+
+    <!-- Unpaired Onboarding Box -->
+    <section id="onboardingBox" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 max-w-xl mx-auto text-center space-y-4">
+      <div class="text-3xl">🔒</div>
+      <h2 class="text-lg font-bold">Connect Your Private Finance Sheet</h2>
+      <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
+        Open your <strong>Magic Pairing Link</strong> once on this device (or click <strong>⚙️</strong> above to paste your Apps Script Bridge URL &amp; Secret Token). Once paired, this app remembers your connection and syncs live automatically.
+      </p>
+      <button onclick="toggleSettings(true)" class="px-4 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white">Enter Bridge URL &amp; Token</button>
+    </section>
+
+    <!-- Main Dynamic View -->
+    <main id="appView" class="hidden space-y-4"></main>
+
+  </div>
+
+<script>
+const LS_BRIDGE = "fc_bridge_url_v1";
+const LS_TOKEN  = "fc_bridge_token_v1";
+const LS_CACHE  = "fc_cached_payload_v1";
+
+let PAYLOAD = null;
+let selectedScope = "personal"; // "personal" | "household"
+let activeTab = "exp";          // "exp" | "guide" | "nw" | "ins" | "cards" | "docs"
+let activePeriod = "ALL";       // "ALL" | "YYYY" | "YYYY-MM"
+let activePool = "ALL";         // "ALL" | "Joint" | "KS"
+let activeInsOwner = "ALL";     // "ALL" (Household) or dynamic owner key
+
+const fmt = v => `${Number(v || 0) < 0 ? "-" : ""}S$${Math.abs(Number(v || 0)).toLocaleString("en-SG", {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+const fmt0 = v => `${Number(v || 0) < 0 ? "-" : ""}S$${Math.abs(Number(v || 0)).toLocaleString("en-SG", {maximumFractionDigits:0})}`;
+
+function badge(text) {
+  const s = String(text || "");
+  if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core")) {
+    return `<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400">${s}</span>`;
+  }
+  if (s.includes("CUT") || s.includes("Cancel") || s.includes("Over") || s.includes("Cut") || s.includes("Waive") || s.includes("FULL")) {
+    return `<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-400">${s}</span>`;
+  }
+  if (s === "Idle") {
+    return `<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-400">${s}</span>`;
+  }
+  return `<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-400">${s}</span>`;
+}
+
+/* 1. Magic Hash Pairing (#bridge=...&token=...) */
+function consumeMagicHash() {
+  if (!window.location.hash || window.location.hash.length < 5) return;
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const b = params.get("bridge");
+  const t = params.get("token");
+  if (b && t) {
+    localStorage.setItem(LS_BRIDGE, b.trim());
+    localStorage.setItem(LS_TOKEN, t.trim());
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+}
+
+function getCreds() {
+  return {
+    bridge: localStorage.getItem(LS_BRIDGE) || "",
+    token: localStorage.getItem(LS_TOKEN) || ""
+  };
+}
+
+function toggleSettings(forceOpen) {
+  const el = document.getElementById("settingsPanel");
+  const show = typeof forceOpen === "boolean" ? forceOpen : el.classList.contains("hidden");
+  el.classList.toggle("hidden", !show);
+  if (show) {
+    const c = getCreds();
+    document.getElementById("inpBridge").value = c.bridge;
+    document.getElementById("inpToken").value = c.token;
+  }
+}
+
+function saveCredentials() {
+  const b = document.getElementById("inpBridge").value.trim();
+  const t = document.getElementById("inpToken").value.trim();
+  if (!b || !t) return alert("Please enter both Bridge URL and Secret Token.");
+  localStorage.setItem(LS_BRIDGE, b);
+  localStorage.setItem(LS_TOKEN, t);
+  toggleSettings(false);
+  syncLive(true);
+}
+
+function copyPartnerLink() {
+  const c = getCreds();
+  if (!c.bridge || !c.token) return alert("Save & connect your Bridge URL and Token first.");
+  const url = `${window.location.origin}${window.location.pathname}#bridge=${encodeURIComponent(c.bridge)}&token=${encodeURIComponent(c.token)}`;
+  navigator.clipboard.writeText(url).then(() => {
+    const msg = document.getElementById("shareCopiedMsg");
+    msg.textContent = "✓ Copied 1-tap pairing link! Send it privately on WhatsApp/Telegram — when opened, it pairs automatically and hides the token from the address bar.";
+    msg.classList.remove("hidden");
+    setTimeout(() => msg.classList.add("hidden"), 7000);
+  });
+}
+
+function disconnectBridge() {
+  if (!confirm("Clear saved connection & local cache from this device?")) return;
+  localStorage.removeItem(LS_BRIDGE);
+  localStorage.removeItem(LS_TOKEN);
+  localStorage.removeItem(LS_CACHE);
+  location.reload();
+}
+
+/* 2. Data Fetching + Instant Cache */
+async function syncLive(manual) {
+  const { bridge, token } = getCreds();
+  if (!bridge || !token) {
+    document.getElementById("onboardingBox").classList.remove("hidden");
+    document.getElementById("appView").classList.add("hidden");
+    document.getElementById("navStrip").classList.add("hidden");
+    return;
+  }
+
+  document.getElementById("onboardingBox").classList.add("hidden");
+  const pill = document.getElementById("syncPill");
+  pill.textContent = "Syncing…";
+  pill.className = "px-2 py-0.5 rounded-full text-xs font-medium bg-sky-500/15 text-sky-400";
+
+  try {
+    const sep = bridge.includes("?") ? "&" : "?";
+    const resp = await fetch(`${bridge}${sep}token=${encodeURIComponent(token)}`, { method: "GET", redirect: "follow" });
+    const json = await resp.json();
+    if (!json || !json.ok) {
+      throw new Error((json && json.error) || "Bridge returned an error");
+    }
+    PAYLOAD = json;
+    localStorage.setItem(LS_CACHE, JSON.stringify(json));
+    // Auto-select Household once Household Finance has transactions, otherwise Personal
+    if (!manual && json.workbooks) {
+      const wHH = json.workbooks.household || json.workbooks["2027"];
+      const hasHH = wHH && (wHH.transactions || []).length > 0;
+      selectedScope = hasHH ? "household" : "personal";
+    }
+    pill.textContent = "Live ✓";
+    pill.className = "px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400";
+    document.getElementById("appSub").textContent = `Synced live from Google Sheets • ${json.syncedAt}`;
+    renderApp();
+  } catch (err) {
+    pill.textContent = "Offline / Error";
+    pill.className = "px-2 py-0.5 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400";
+    document.getElementById("appSub").textContent = `Sync failed: ${err.message || err}`;
+    if (!PAYLOAD) toggleSettings(true);
+  }
+}
+
+function getWB(scope) {
+  if (!PAYLOAD || !PAYLOAD.workbooks) return null;
+  if (scope === "household") return PAYLOAD.workbooks.household || PAYLOAD.workbooks["2027"] || null;
+  return PAYLOAD.workbooks.personal || PAYLOAD.workbooks["2026"] || null;
+}
+
+function curWB() {
+  return getWB(selectedScope);
+}
+
+function activeMonths(wb) {
+  const fromTx = Array.from(new Set(
+    (wb.transactions || [])
+      .filter(t => t.costType !== "Excluded" && /^\d{4}-\d{2}$/.test(String(t.month || "")))
+      .map(t => String(t.month))
+  )).sort();
+  if (fromTx.length) return fromTx;
+  return (wb.monthly || []).filter(m => m.net > 0).map(m => m.month);
+}
+
+/* 3. Render Navigation & Views */
+function renderHeaderControls(wb) {
+  document.getElementById("scopeToggle").classList.remove("hidden");
+  document.getElementById("btnRefresh").classList.remove("hidden");
+  document.getElementById("navStrip").classList.remove("hidden");
+  document.getElementById("appView").classList.remove("hidden");
+  document.getElementById("appTitle").textContent = wb.title || (selectedScope === "household" ? "Household Finance" : "Personal Finance");
+
+  const scopes = [
+    { id: "personal",  label: "👤 Personal" },
+    { id: "household", label: "🏠 Household" }
+  ];
+  document.getElementById("scopeToggle").innerHTML = scopes.map(sc => `
+    <button onclick="selectedScope='${sc.id}';activePeriod='ALL';renderApp()" class="px-2.5 py-1 rounded-md text-xs font-semibold transition ${selectedScope===sc.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'}">${sc.label}</button>
+  `).join("");
+
+  const missingStmtsCount = (wb.cardRules || [])
+    .filter(r => r.shortName === "__STMT__")
+    .reduce((sum, r) => sum + Number(r.annualFee || 0), 0);
+  const missingInsDocsCount = (wb.cardRules || [])
+    .filter(r => r.shortName === "__INSDOC__")
+    .reduce((sum, r) => sum + Number(r.annualFee || 0), 0);
+  const totalMissingDocs = missingStmtsCount + missingInsDocsCount;
+
+  const tabs = [
+    { id: "exp",   label: "🏠 Expenses" },
+    { id: "guide", label: "📱 Pocket Guide" },
+    { id: "nw",    label: "📊 Net Worth" },
+    { id: "ins",   label: "🛡️ Insurance" },
+    { id: "cards", label: "💳 Card Lab" },
+    { id: "docs",  label: `📋 Missing Docs${totalMissingDocs > 0 ? ` (${totalMissingDocs})` : ""}` }
+  ];
+  document.getElementById("mainTabs").innerHTML = tabs.map(t => `
+    <button onclick="activeTab='${t.id}';renderApp()" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${activeTab===t.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'}">${t.label}</button>
+  `).join("");
+
+  const sub = document.getElementById("subControls");
+  if (activeTab === "exp") {
+    const months = activeMonths(wb);
+    const years = Array.from(new Set(months.map(m => m.slice(0, 4))));
+    const mOpts = ["ALL", ...(years.length > 1 ? years : []), ...months];
+    const pools = ["ALL", ...Array.from(new Set((wb.transactions || []).filter(t => t.costType !== "Excluded").map(t => t.pool || "KS")))];
+    sub.innerHTML = `
+      <div class="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-0.5 gap-0.5 overflow-x-auto">
+        ${mOpts.map(p => `<button onclick="activePeriod='${p}';renderApp()" class="px-2.5 py-1 rounded-md text-xs font-semibold ${activePeriod===p ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}">${p === "ALL" ? "ALL" : p}</button>`).join("")}
+      </div>
+      ${pools.length > 2 ? `
+      <select onchange="activePool=this.value;renderApp()" class="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-200">
+        ${pools.map(pl => `<option value="${pl}" ${activePool===pl?'selected':''}>Pool: ${pl}</option>`).join("")}
+      </select>` : ""}
+    `;
+  } else if (activeTab === "ins") {
+    const owners = Array.from(new Set([
+      ...(wb.cardRules || []).filter(r => r.shortName === "__INS__").map(r => String(r.rewardType || "").split("|")[0]).filter(Boolean),
+      ...(wb.cardRules || []).filter(r => r.shortName === "__INSDOC__").map(r => String(r.last4 || "")).filter(Boolean)
+    ]));
+    const opts = ["ALL", ...owners];
+    sub.innerHTML = `
+      <div class="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-0.5 gap-0.5 overflow-x-auto">
+        ${opts.map(o => `<button onclick="activeInsOwner='${String(o).replace(/'/g, "\\'")}';renderApp()" class="px-2.5 py-1 rounded-md text-xs font-semibold ${activeInsOwner===o ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}">${o === "ALL" ? "Household (All)" : o}</button>`).join("")}
+      </div>
+    `;
+  } else {
+    sub.innerHTML = "";
+  }
+}
+
+/* TAB 1: Clean Personal / Household Expenses View */
+function renderExpensesTab(wb) {
+  const allActive = activeMonths(wb);
+  const txAll = (wb.transactions || []).filter(t =>
+    t.costType !== "Excluded" &&
+    (activePeriod === "ALL" || String(t.month || "").startsWith(activePeriod)) &&
+    (activePool === "ALL" || t.pool === activePool)
+  );
+
+  const monthsCount = activePeriod === "ALL"
+    ? Math.max(1, allActive.length)
+    : (activePeriod.length === 4
+      ? Math.max(1, allActive.filter(m => m.startsWith(activePeriod)).length)
+      : 1);
+  let fix = 0, vari = 0, one = 0, cc = 0, noncc = 0;
+  const catSpend = {};
+  txAll.forEach(t => {
+    if (t.costType === "Fixed") fix += t.amount;
+    else if (t.costType === "Variable") vari += t.amount;
+    else if (t.costType === "One-Off") one += t.amount;
+    if (t.channel === "Credit Card") cc += t.amount;
+    else noncc += t.amount;
+    catSpend[t.category] = (catSpend[t.category] || 0) + t.amount;
+  });
+  const net = fix + vari + one;
+
+  const varBudgetMonthly = (wb.categories || []).filter(c => c.costType === "Variable").reduce((s, c) => s + c.target, 0) || 1600;
+  const varBudget = varBudgetMonthly * monthsCount;
+  const varRem = varBudget - vari;
+
+  const catRows = (wb.categories || []).map(c => {
+    const amt = catSpend[c.category] || 0;
+    const tgt = c.costType === "One-Off" ? c.target : c.target * monthsCount;
+    let sig = "On Track";
+    if (amt === 0) sig = "Idle";
+    else if (c.costType === "One-Off" && tgt > 0 && amt > tgt) sig = "Over Sinking Fund";
+    else if (c.costType === "Variable" && tgt > 0 && amt > tgt) sig = "Cut Lever (>Target)";
+    return { ...c, amt, tgt, sig };
+  }).filter(c => c.amt > 0).sort((a, b) => b.amt - a.amt);
+
+  const tot = Math.max(1, net);
+  const fPct = (fix / tot * 100).toFixed(1), vPct = (vari / tot * 100).toFixed(1), oPct = (one / tot * 100).toFixed(1);
+
+  return `
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400 uppercase">Total Net Spend</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(net)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">${activePeriod === "ALL" ? `YTD (${monthsCount} active mo)` : activePeriod}</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-sky-400 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400 uppercase">Fixed Baseline</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(fix)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Tax, Parents, Bills, MRT</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-violet-400 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400 uppercase">Variable (Lifestyle)</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(vari)}</div>
+        <div class="text-xs mt-0.5 ${varRem >= 0 ? 'text-emerald-400' : 'text-rose-400'}">Budget ${fmt0(varBudget)} (${fmt0(varRem)} left)</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400 uppercase">One-Off &amp; Sinking</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(one)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Reno, Appliances, Travel</div>
+      </div>
+      <div class="col-span-2 lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400 uppercase">Payment Channel</div>
+        <div class="text-base font-bold mt-1 tabular-nums">Cards: ${fmt0(cc)}</div>
+        <div class="text-xs text-sky-400 mt-0.5">Bank / PayNow: ${fmt0(noncc)}</div>
+      </div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex flex-wrap justify-between items-center gap-2 mb-2">
+        <h2 class="text-sm font-semibold">Cost Structure: Fixed vs. Variable vs. One-Off</h2>
+        <span class="text-xs text-slate-400">Excludes CC bill settlements &amp; internal transfers</span>
+      </div>
+      <div class="flex h-3 rounded-full overflow-hidden bg-slate-950 mb-2.5">
+        <div style="width:${fPct}%;background:#38bdf8"></div>
+        <div style="width:${vPct}%;background:#8b5cf6"></div>
+        <div style="width:${oPct}%;background:#f59e0b"></div>
+      </div>
+      <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400">
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-sky-400 mr-1.5"></span>Fixed: <strong class="text-slate-100">${fmt(fix)} (${fPct}%)</strong></span>
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 mr-1.5"></span>Variable: <strong class="text-slate-100">${fmt(vari)} (${vPct}%)</strong></span>
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1.5"></span>One-Off: <strong class="text-slate-100">${fmt(one)} (${oPct}%)</strong></span>
+      </div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <h2 class="text-sm font-semibold mb-3">Where Money Went &amp; What to Cut</h2>
+      <table class="w-full text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-800 text-slate-400 uppercase">
+            <th class="text-left py-2 pr-2">Type</th>
+            <th class="text-left py-2 pr-2">Category</th>
+            <th class="text-right py-2 px-2">Spend</th>
+            <th class="text-right py-2 px-2">Target / Fund</th>
+            <th class="text-left py-2 px-3 w-36 hidden sm:table-cell">Pace</th>
+            <th class="text-left py-2 pl-2">Signal</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${catRows.map(c => {
+            const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
+            const over = c.tgt > 0 && c.amt > c.tgt;
+            return `
+              <tr class="border-b border-slate-800/60">
+                <td class="py-2 pr-2 text-slate-300 font-medium">${c.costType}</td>
+                <td class="py-2 pr-2 font-medium">${c.category}</td>
+                <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(c.amt)}</td>
+                <td class="py-2 px-2 text-right text-slate-400 tabular-nums">${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</td>
+                <td class="py-2 px-3 hidden sm:table-cell">
+                  <div class="h-2 rounded-full bg-slate-950 overflow-hidden">
+                    <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${over ? '#f43f5e' : '#38bdf8'}"></div>
+                  </div>
+                </td>
+                <td class="py-2 pl-2">${badge(c.sig)}</td>
+              </tr>`;
+          }).join("") || `<tr><td colspan="6" class="py-6 text-center text-slate-500">No expenses recorded in this period yet.</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 class="text-sm font-semibold">Transactions (${txAll.length})</h2>
+        <div class="flex flex-wrap gap-2">
+          <input id="txSearch" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 w-52 sm:w-64" />
+          <select id="txTypeSel" onchange="filterTxTable()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+            <option value="ALL">All Types</option>
+            <option value="Fixed">Fixed</option>
+            <option value="Variable">Variable</option>
+            <option value="One-Off">One-Off</option>
+          </select>
+        </div>
+      </div>
+      <div class="overflow-x-auto max-h-96 overflow-y-auto">
+        <table class="w-full text-xs border-collapse">
+          <thead class="sticky top-0 bg-slate-900">
+            <tr class="border-b border-slate-800 text-slate-400 uppercase">
+              <th class="text-left py-2 pr-2">Month</th>
+              <th class="text-left py-2 pr-2">Date</th>
+              <th class="text-left py-2 pr-2">Source</th>
+              <th class="text-left py-2 pr-2">Description</th>
+              <th class="text-left py-2 pr-2">Category</th>
+              <th class="text-right py-2 pl-2">Amount</th>
+            </tr>
+          </thead>
+          <tbody id="txBody">
+            ${txAll.map(t => `
+              <tr class="tx-item border-b border-slate-800/60" data-type="${t.costType}">
+                <td class="py-1.5 pr-2 text-slate-400 tabular-nums">${t.month}</td>
+                <td class="py-1.5 pr-2 whitespace-nowrap">${t.date}</td>
+                <td class="py-1.5 pr-2 whitespace-nowrap font-medium">${t.source}</td>
+                <td class="py-1.5 pr-2">${t.desc}</td>
+                <td class="py-1.5 pr-2 text-slate-300">${t.category}</td>
+                <td class="py-1.5 pl-2 text-right font-semibold tabular-nums">${fmt(t.amount)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function filterTxTable() {
+  const q = (document.getElementById("txSearch").value || "").toLowerCase();
+  const tp = document.getElementById("txTypeSel").value;
+  document.querySelectorAll("#txBody .tx-item").forEach(tr => {
+    const matchType = tp === "ALL" || tr.getAttribute("data-type") === tp;
+    const matchQ = !q || tr.textContent.toLowerCase().includes(q);
+    tr.style.display = (matchType && matchQ) ? "" : "none";
+  });
+}
+
+/* TAB 2: Pocket Card Guide ("Which Card Should I Tap?" with Live Monthly Cap Gauges) */
+function renderPocketGuideTab(wb) {
+  const months = activeMonths(wb);
+  const latestMonth = months.length ? months[months.length - 1] : "Current Month";
+  const cSpend = {};
+  (wb.transactions || []).forEach(t => {
+    if (t.costType !== "Excluded" && t.channel === "Credit Card" && t.month === latestMonth) {
+      cSpend[t.source] = (cSpend[t.source] || 0) + Number(t.amount || 0);
+    }
+  });
+  if (!Object.keys(cSpend).length) {
+    const act = (wb.monthly || []).filter(m => m.net > 0);
+    const fb = act.length ? act[act.length - 1] : null;
+    if (fb && fb.cards) Object.assign(cSpend, fb.cards);
+  }
+  const latest = { month: latestMonth, cards: cSpend };
+
+  const last4Map = Object.fromEntries(
+    (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__")).map(r => [r.shortName, r.last4 || ""])
+  );
+  const guide = [
+    {
+      icon: "🍽️",
+      scenario: "Restaurants, Cafes, Dining & Flights/Hotels",
+      card: "UOB Lady's",
+      last4: last4Map["UOB Lady's"] || "",
+      rate: "4 mpd",
+      cap: 1500,
+      fallback: "Citi Rewards (Online) or UOB Prvi Miles",
+      tip: "S$750 cap on Dining + S$750 cap on Travel (S$0 min spend)."
+    },
+    {
+      icon: "📱",
+      scenario: "Apple Pay / Google Pay Contactless (Shops & Quick Bites)",
+      card: "UOB Pref Visa",
+      last4: last4Map["UOB Pref Visa"] || "",
+      rate: "4 mpd",
+      cap: 540,
+      fallback: "Citi Rewards or UOB Prvi Miles",
+      tip: "Tap with phone (not physical card). Do NOT use for SimplyGo MRT/Bus!"
+    },
+    {
+      icon: "🛒",
+      scenario: "Supermarket / Groceries & SimplyGo MRT / Bus",
+      card: "Citi SMRT",
+      last4: last4Map["Citi SMRT"] || "",
+      rate: "5% Cashback",
+      cap: 1000,
+      fallback: "UOB Prvi Miles",
+      tip: "Best card for SimplyGo MRT/Bus, NTUC/Cold Storage & Shopee (needs S$500/mo total)."
+    },
+    {
+      icon: "🛍️",
+      scenario: "Online Shopping, Grab, Tada, Gojek & Subscriptions",
+      card: "Citi Rewards",
+      last4: last4Map["Citi Rewards"] || "",
+      rate: "4 mpd",
+      cap: 1000,
+      fallback: "UOB Prvi Miles",
+      tip: "Great for Shopee, Lazada, Amazon, ride-hailing & online bills (excl. travel)."
+    },
+    {
+      icon: "🏠",
+      scenario: "Big Appliances, Renovation & Uncapped Spend",
+      card: "UOB Prvi Miles",
+      last4: last4Map["UOB Prvi Miles"] || "",
+      rate: "1.4 mpd Uncapped",
+      cap: null,
+      fallback: "UOB Visa Sig if bill is S$1,000–S$1,200",
+      tip: "For a planned S$1,000–S$1,200 contactless bill, pull UOB Visa Sig for 4 mpd!"
+    }
+  ];
+
+  return `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-sm sm:text-base font-bold">Pocket Checkout Guide — "Which Card Do I Tap?"</h2>
+        <p class="text-xs text-slate-400">Live cap status from latest statement month (<strong>${latest.month}</strong>). Green = safe to tap; Red = cap full, use fallback.</p>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+      ${guide.map(g => {
+        const spent = Number(cSpend[g.card] || 0);
+        const rem = g.cap ? g.cap - spent : null;
+        const pct = g.cap ? Math.min(100, (spent / g.cap) * 100) : 35;
+        const full = g.cap && spent >= g.cap * 0.95;
+        const statusText = !g.cap
+          ? "GOOD TO TAP (Uncapped)"
+          : (full ? `CAP FULL — Use ${g.fallback}` : `GOOD TO TAP (${fmt0(rem)} left)`);
+        return `
+          <div class="bg-slate-900 border ${full ? 'border-rose-500/50' : 'border-slate-800'} rounded-xl p-4 space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="text-2xl">${g.icon}</span>
+                <div>
+                  <div class="text-xs text-slate-400">${g.scenario}</div>
+                  <div class="text-base font-bold text-slate-100">${g.card} <span class="text-slate-400 font-normal text-xs">(${g.last4 ? g.last4 + " • " : ""}${g.rate})</span></div>
+                </div>
+              </div>
+              ${badge(statusText)}
+            </div>
+            ${g.cap ? `
+              <div>
+                <div class="flex justify-between text-xs text-slate-400 mb-1 tabular-nums">
+                  <span>Spent in ${latest.month}: <strong class="text-slate-200">${fmt(spent)}</strong></span>
+                  <span>Cap: ${fmt0(g.cap)}</span>
+                </div>
+                <div class="h-2.5 rounded-full bg-slate-950 overflow-hidden">
+                  <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${full ? '#f43f5e' : '#10b981'}"></div>
+                </div>
+              </div>` : ""}
+            <p class="text-xs text-slate-400">${g.tip}</p>
+          </div>`;
+      }).join("")}
+    </div>`;
+}
+
+/* TAB 3: Deep-Dive Net Worth & Debt */
+function renderNetWorthTab(wb) {
+  const hist = wb.nwHistory || [];
+  if (!hist.length) {
+    return `<div class="bg-slate-900 border border-slate-800 rounded-xl p-6 text-sm text-slate-400">No Net Worth snapshots recorded in ${wb.title} yet.</div>`;
+  }
+  const latest = hist[hist.length - 1];
+  const prev = hist.length >= 2 ? hist[hist.length - 2] : null;
+  const mom = prev ? latest.total - prev.total : 0;
+  const momPct = prev && prev.total ? (mom / prev.total) * 100 : 0;
+  const liqPct = latest.total ? (latest.liquid / latest.total) * 100 : 0;
+
+  const mix = [
+    { name: "Long-Term Stocks (IBKR + GOOGL + SRS)", val: latest.stocks, color: "#8b5cf6" },
+    { name: "Long-Term Bonds (CPF OA + SA/MA)", val: latest.bonds, color: "#38bdf8" },
+    { name: "Net Cash (HYSA & Banks)", val: latest.netCash, color: "#10b981" },
+    { name: "Short-Term Inv (SSB / SC Cash+ / Life)", val: latest.stInv, color: "#f59e0b" }
+  ];
+  const maxNw = Math.max(...hist.map(h => h.total), 100000);
+  const maxDebt = Math.max(...hist.map(h => h.debt), 100000);
+  const ssb = (wb.ssb || []).slice().sort((a, b) => a.curRate - b.curRate);
+
+  return `
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Total Net Worth (${latest.label})</div>
+        <div class="text-2xl font-bold mt-1 tabular-nums">${fmt0(latest.total)}</div>
+        <div class="text-xs mt-0.5 ${mom >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${mom >= 0 ? '+' : ''}${fmt0(mom)} (${mom >= 0 ? '+' : ''}${momPct.toFixed(1)}%) MoM</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-sky-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Liquid Accessible NW</div>
+        <div class="text-2xl font-bold mt-1 tabular-nums">${fmt0(latest.liquid)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">${liqPct.toFixed(1)}% Liquid (Excl. CPF/SRS)</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-violet-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Short-Term Debt (BT)</div>
+        <div class="text-2xl font-bold mt-1 tabular-nums ${latest.debt === 0 ? 'text-emerald-400' : 'text-amber-400'}">${fmt0(latest.debt)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">${latest.debt === 0 ? 'Debt Free ✓' : 'Balance transfer active'}</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Cash + Short-Term</div>
+        <div class="text-2xl font-bold mt-1 tabular-nums">${fmt0(latest.netCash + latest.stInv)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Cash ${fmt0(latest.netCash)} • ST ${fmt0(latest.stInv)}</div>
+      </div>
+    </div>
+
+    ${selectedScope === "household" ? `
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5"><div class="text-slate-400">1. Pre-Combine Personal Pool</div><div class="text-lg font-bold mt-0.5 tabular-nums">${fmt0(latest.ksPool)}</div></div>
+      <div class="bg-slate-900 border border-sky-500/40 rounded-xl p-3.5"><div class="text-sky-400 font-semibold">2. Joint Household Pool</div><div class="text-lg font-bold mt-0.5 tabular-nums">${fmt0(latest.jointPool)}</div></div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5"><div class="text-slate-400">3. Individual Statutory (CPF/SRS)</div><div class="text-lg font-bold mt-0.5 tabular-nums">${fmt0(latest.statutoryPool)}</div></div>
+    </div>` : ""}
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="flex justify-between items-baseline mb-2">
+          <h2 class="text-sm font-semibold">Net Worth Trajectory &amp; Below-Zero Debt</h2>
+          <span class="text-xs text-slate-400">${hist.length} snapshots</span>
+        </div>
+        <svg viewBox="0 0 520 190" class="w-full h-48">
+          <line x1="45" y1="22" x2="505" y2="22" stroke="#1e293b" stroke-dasharray="3 3"/>
+          <line x1="45" y1="80" x2="505" y2="80" stroke="#1e293b" stroke-dasharray="3 3"/>
+          <line x1="45" y1="138" x2="505" y2="138" stroke="#475569"/>
+          <text x="4" y="26" fill="#94a3b8" font-size="11">${Math.round(maxNw/1000)}k</text>
+          <text x="4" y="84" fill="#94a3b8" font-size="11">${Math.round(maxNw/2000)}k</text>
+          <text x="20" y="142" fill="#94a3b8" font-size="11">0</text>
+          <text x="4" y="168" fill="#f87171" font-size="11">-Debt</text>
+          ${hist.map((h, i) => {
+            const step = Math.min(64, Math.floor(440 / Math.max(1, hist.length)));
+            const x = 58 + i * step;
+            const bw = Math.min(34, step - 12);
+            const hBar = Math.max(4, Math.round((h.total / (maxNw * 1.08)) * 112));
+            const dBar = h.debt > 0 ? Math.max(4, Math.round((h.debt / maxDebt) * 28)) : 0;
+            return `
+              <rect x="${x}" y="${138 - hBar}" width="${bw}" height="${hBar}" fill="#8b5cf6" opacity="0.85" rx="3"/>
+              ${dBar > 0 ? `<rect x="${x}" y="138" width="${bw}" height="${dBar}" fill="#f87171" opacity="0.85" rx="2"/>` : ""}
+              <text x="${x}" y="${138 - hBar - 5}" fill="#e2e8f0" font-size="10" font-weight="600">${Math.round(h.total/1000)}k</text>
+              <text x="${x}" y="184" fill="#94a3b8" font-size="10">${h.label.split('-')[1] || h.label.slice(0,3)}</text>`;
+          }).join("")}
+        </svg>
+      </div>
+
+      <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3.5">
+        <h2 class="text-sm font-semibold">Asset Allocation Mix (${latest.label})</h2>
+        ${mix.map(m => {
+          const pct = latest.total > 0 ? (m.val / latest.total) * 100 : 0;
+          return `
+            <div class="text-xs">
+              <div class="flex justify-between mb-1">
+                <span class="font-medium text-slate-200">${m.name}</span>
+                <strong class="tabular-nums">${fmt0(m.val)} (${pct.toFixed(1)}%)</strong>
+              </div>
+              <div class="h-2.5 rounded-full bg-slate-950 overflow-hidden">
+                <div class="h-full rounded-full" style="width:${Math.min(100, pct).toFixed(1)}%;background:${m.color}"></div>
+              </div>
+            </div>`;
+        }).join("")}
+      </div>
+    </div>
+
+    ${ssb.length ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <div class="flex justify-between items-baseline mb-2.5">
+        <h2 class="text-sm font-semibold">SSB Redemption Priority Queue (Lowest Current Yield First)</h2>
+        <span class="text-xs text-slate-400">Redeem #1 first when funding Reno / Housing</span>
+      </div>
+      <table class="w-full text-xs border-collapse">
+        <thead><tr class="border-b border-slate-800 text-slate-400 uppercase"><th class="text-left py-1.5">Priority</th><th class="text-left py-1.5">SSB Issue</th><th class="text-right py-1.5">Principal</th><th class="text-right py-1.5">Latest Yr %</th><th class="text-right py-1.5">10Y Avg %</th></tr></thead>
+        <tbody>
+          ${ssb.map((s, idx) => `
+            <tr class="border-b border-slate-800/60">
+              <td class="py-1.5 font-semibold ${idx===0 ? 'text-amber-400' : 'text-slate-400'}">#${idx+1} ${idx===0 ? '(Redeem First)' : ''}</td>
+              <td class="py-1.5 font-medium">${s.issue}</td>
+              <td class="py-1.5 text-right tabular-nums">${fmt0(s.amount)}</td>
+              <td class="py-1.5 text-right tabular-nums">${s.curRate.toFixed(2)}%</td>
+              <td class="py-1.5 text-right tabular-nums text-slate-400">${s.avgRate.toFixed(2)}%</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>` : ""}`;
+}
+
+/* TAB 4: Deep-Dive Credit Card Optimizer Lab + Real Points, Miles & Cashback Wallet */
+function renderCardsLabTab(wb) {
+  const totalsByCard = {};
+  let totalCC = 0, totalRew = 0;
+  (wb.monthly || []).forEach(m => {
+    totalCC += m.ccSpend;
+    totalRew += m.rewards;
+    Object.entries(m.cards || {}).forEach(([c, v]) => {
+      totalsByCard[c] = (totalsByCard[c] || 0) + v;
+    });
+  });
+
+  const leakGroups = {};
+  (wb.transactions || []).filter(t => t.note && t.costType !== "Excluded").forEach(t => {
+    const k = `${t.source} | ${t.note}`;
+    if (!leakGroups[k]) leakGroups[k] = { source: t.source, note: t.note, count: 0, total: 0 };
+    leakGroups[k].count += 1;
+    leakGroups[k].total += t.amount;
+  });
+  const leaks = Object.values(leakGroups);
+
+  // Separate real statement reward balances (__REWARD__ rows) from card catalog rules
+  const rewardRows = (wb.cardRules || []).filter(r => r.shortName === "__REWARD__").map(r => ({
+    program: r.fullName,
+    bank: r.bank,
+    unit: r.rewardType,
+    balance: Number(r.minSpend || 0),
+    earned: Number(r.annualFee || 0),
+    kfMiles: Number(r.cap || 0),
+    expiry: r.deadline || "N/A",
+    month: r.verdict || "",
+    note: r.rule || ""
+  }));
+
+  const totalKfMiles = rewardRows.reduce((s, r) => s + r.kfMiles, 0);
+  const milesValueSgd = totalKfMiles * (wb.mileVal || 0.0135);
+  const totalCashbackSgd = rewardRows.filter(r => r.unit.toLowerCase().includes("cash")).reduce((s, r) => s + r.balance, 0);
+
+  const rows = (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__")).map(r => ({
+    ...r,
+    ytd: totalsByCard[r.shortName] || 0
+  })).sort((a, b) => b.ytd - a.ytd);
+
+  return `
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Statement Miles Pool</div>
+        <div class="text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} mi</div>
+        <div class="text-xs text-slate-400 mt-0.5">≈ ${fmt0(milesValueSgd)} @ ${(wb.mileVal*100).toFixed(2)}¢/mi (UOB+Citi+HSBC)</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Cashback &amp; Bonus Int.</div>
+        <div class="text-2xl font-bold mt-1 text-emerald-400 tabular-nums">${fmt(totalCashbackSgd)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">SMRT$ + Citi CB + Maybank + SC Bonus</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Total YTD CC Spend</div>
+        <div class="text-2xl font-bold mt-1 tabular-nums">${fmt(totalCC)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Est. earn: ${fmt(totalRew)} (${totalCC > 0 ? ((totalRew/totalCC)*100).toFixed(2) : '0.00'}%)</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Routing Leak Groups</div>
+        <div class="text-2xl font-bold mt-1 text-rose-400 tabular-nums">${leaks.length}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Cap overflows / exclusions</div>
+      </div>
+    </div>
+
+    ${rewardRows.length ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 class="text-sm font-semibold">🏆 Points, Miles &amp; Cashback Wallet (Actual Statement Balances)</h2>
+        <span class="text-xs text-slate-400">UOB 1 UNI$ = 2 mi • Citi/HSBC 2.5 pts = 1 mi</span>
+      </div>
+      <table class="w-full text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-800 text-slate-400 uppercase">
+            <th class="text-left py-2 pr-2">Program</th>
+            <th class="text-left py-2 pr-2">As Of</th>
+            <th class="text-right py-2 px-2">Current Balance</th>
+            <th class="text-right py-2 px-2">Earned (Latest)</th>
+            <th class="text-right py-2 px-2">KrisFlyer Equiv.</th>
+            <th class="text-right py-2 px-2">Est. Value</th>
+            <th class="text-left py-2 pl-2">Expiry / Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rewardRows.map(r => {
+            const isCash = r.unit.toLowerCase().includes("cash");
+            const valSgd = isCash ? r.balance : r.kfMiles * (wb.mileVal || 0.0135);
+            const balDisp = isCash ? fmt(r.balance) : `${r.balance.toLocaleString("en-SG")} ${r.unit}`;
+            const earnDisp = isCash ? `+${fmt(r.earned)}` : `+${r.earned.toLocaleString("en-SG")}`;
+            return `
+              <tr class="border-b border-slate-800/60">
+                <td class="py-2 pr-2 font-semibold whitespace-nowrap">${r.program}</td>
+                <td class="py-2 pr-2 text-slate-400 tabular-nums">${r.month}</td>
+                <td class="py-2 px-2 text-right font-semibold tabular-nums">${balDisp}</td>
+                <td class="py-2 px-2 text-right text-emerald-400 tabular-nums">${earnDisp}</td>
+                <td class="py-2 px-2 text-right tabular-nums">${r.kfMiles > 0 ? r.kfMiles.toLocaleString("en-SG") + " mi" : "—"}</td>
+                <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(valSgd)}</td>
+                <td class="py-2 pl-2 text-slate-400">${r.expiry}${r.note ? " • " + r.note : ""}</td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>` : ""}
+
+    ${leaks.length ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+      <h2 class="text-sm font-semibold mb-1">Detected Reward Leaks &amp; Cap Overflows</h2>
+      ${leaks.map(l => `
+        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-rose-500 text-xs">
+          <div class="font-semibold">${l.source} — ${l.count} txn${l.count>1?'s':''} (${fmt(l.total)})</div>
+          <div class="text-slate-400 mt-0.5">${l.note}</div>
+        </div>`).join("")}
+    </div>` : ""}
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <h2 class="text-sm font-semibold mb-3">Full Card Portfolio — Keep / Bench / Cut &amp; Annual Fee Waivers</h2>
+      <table class="w-full text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-800 text-slate-400 uppercase">
+            <th class="text-left py-2 pr-2">Card (Last 4)</th>
+            <th class="text-right py-2 px-2">YTD Spend</th>
+            <th class="text-right py-2 px-2">Monthly Cap</th>
+            <th class="text-right py-2 px-2">Annual Fee</th>
+            <th class="text-left py-2 px-2">Fee Deadline</th>
+            <th class="text-left py-2 px-2">Verdict</th>
+            <th class="text-left py-2 pl-2">Routing Rule &amp; Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map(c => `
+            <tr class="border-b border-slate-800/60">
+              <td class="py-2 pr-2 font-semibold whitespace-nowrap">${c.shortName} ${c.last4 ? `<span class="text-slate-400 font-normal">(${c.last4})</span>` : ""}</td>
+              <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(c.ytd)}</td>
+              <td class="py-2 px-2 text-right text-slate-400 tabular-nums">${c.cap ? fmt0(c.cap) : "Uncapped"}</td>
+              <td class="py-2 px-2 text-right tabular-nums">${fmt(c.annualFee)}</td>
+              <td class="py-2 px-2 whitespace-nowrap">${c.deadline}</td>
+              <td class="py-2 px-2 whitespace-nowrap">${badge(c.verdict)}</td>
+              <td class="py-2 pl-2 text-slate-400">${c.rule}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+/* TAB 5: Independent Fee-Only Insurance Advisor Cockpit */
+function renderInsuranceTab(wb) {
+  const allPolicies = (wb.cardRules || [])
+    .filter(r => r.shortName === "__INS__")
+    .map(r => {
+      const [owner = "Primary", layer = "Personal", funding = "Cash", verFlag = "yes"] = String(r.rewardType || "").split("|");
+      const [hosp = "", death = "0", eci = "0", lci = "0", dis = "0", ltc = "0"] = String(r.bonusRate || "").split("|");
+      const [expiry = "", sv = "0", contact = ""] = String(r.verdict || "").split("|");
+      const cashPrem = Number(r.minSpend || 0);
+      const medisavePrem = Number(r.cap || 0);
+      const cashBonus = Number(r.annualFee || 0);
+      return {
+        name: r.fullName,
+        insurer: r.bank,
+        policyNo: r.last4 || "",
+        owner,
+        layer,
+        funding,
+        verified: verFlag === "yes",
+        hosp: hosp.trim(),
+        death: Number(death || 0),
+        eci: Number(eci || 0),
+        lci: Number(lci || 0),
+        dis: Number(dis || 0),
+        ltc: Number(ltc || 0),
+        cashPrem,
+        netCashPrem: Math.max(0, cashPrem - cashBonus),
+        cashBonus,
+        medisavePrem,
+        surrenderVal: Number(sv || 0),
+        renewal: r.deadline || "—",
+        expiry,
+        contact,
+        coverage: r.rule || ""
+      };
+    });
+
+  const allTargets = (wb.cardRules || [])
+    .filter(r => r.shortName === "__INSTGT__")
+    .map(r => ({
+      key: r.fullName,
+      label: r.bank,
+      owner: r.last4 || "Primary",
+      unit: r.rewardType || "lump",
+      targetText: r.bonusRate || "",
+      targetSgd: Number(r.minSpend || 0),
+      horizonAge: Number(r.cap || 65),
+      selfInsurable: Number(r.annualFee || 0) === 1,
+      stepDownYear: r.deadline || "",
+      strategyNote: r.verdict || "",
+      rationale: r.rule || ""
+    }));
+
+  const policies = activeInsOwner === "ALL"
+    ? allPolicies
+    : allPolicies.filter(p => p.owner === activeInsOwner);
+  const targets = activeInsOwner === "ALL"
+    ? allTargets
+    : allTargets.filter(t => t.owner === activeInsOwner);
+
+  if (!policies.length) {
+    return `<div class="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center space-y-2">
+      <div class="text-2xl">🛡️</div>
+      <div class="text-sm font-semibold text-slate-200">No verified policies for ${activeInsOwner} yet</div>
+      <div class="text-xs text-slate-400">Open the <button onclick="activeTab='docs';renderApp()" class="text-sky-400 underline font-semibold">📋 Missing Docs</button> tab for step-by-step instructions to upload policy schedules.</div>
+    </div>`;
+  }
+
+  // Live Liquid Net Worth self-insurance buffer (falls back to Personal Finance if Household not started)
+  const personalWb = getWB("personal");
+  const nwHist = (wb.nwHistory && wb.nwHistory.length)
+    ? wb.nwHistory
+    : ((personalWb && personalWb.nwHistory) || []);
+  const latestNw = nwHist.length ? nwHist[nwHist.length - 1] : null;
+  const liquidBufferSgd = latestNw ? Number(latestNw.liquid || 0) : 0;
+
+  const verPolicies = policies.filter(p => p.verified);
+  const unvPolicies = policies.filter(p => !p.verified);
+  const grossCashYr = verPolicies.reduce((s, p) => s + p.cashPrem, 0);
+  const cashBonusYr = verPolicies.reduce((s, p) => s + p.cashBonus, 0);
+  const netCashYr   = Math.max(0, grossCashYr - cashBonusYr);
+  const medisaveYr  = verPolicies.reduce((s, p) => s + p.medisavePrem, 0);
+
+  const upcomingRenewals = verPolicies
+    .filter(p => /^\d{4}-\d{2}-\d{2}$/.test(p.renewal))
+    .sort((a, b) => a.renewal.localeCompare(b.renewal));
+  const nextRen = upcomingRenewals[0] || null;
+
+  // Aggregate verified portable vs work cover per pillar
+  const sumBy = (fn, pred) => policies.filter(pred).reduce((s, p) => s + fn(p), 0);
+  const isPortableVer = p => p.verified && p.layer !== "Company";
+  const isWorkVer     = p => p.verified && p.layer === "Company";
+
+  const pillarCardsHtml = targets.map(t => {
+    let verAmt = 0, workAmt = 0, covText = "";
+    if (t.key === "hospital") {
+      const hList = policies.filter(isPortableVer).map(p => p.hosp).filter(Boolean);
+      covText = hList.join(" • ") || "Pending Doc";
+    } else if (t.key === "death") {
+      verAmt = sumBy(p => p.death, isPortableVer);
+      workAmt = sumBy(p => p.death, isWorkVer);
+    } else if (t.key === "eci") {
+      verAmt = sumBy(p => p.eci, isPortableVer);
+      workAmt = sumBy(p => p.eci, isWorkVer);
+    } else if (t.key === "lci") {
+      verAmt = sumBy(p => p.lci, isPortableVer);
+      workAmt = sumBy(p => p.lci, isWorkVer);
+    } else if (t.key === "disability") {
+      verAmt = sumBy(p => p.dis, isPortableVer);
+      workAmt = sumBy(p => p.dis, isWorkVer);
+    } else if (t.key === "ltc") {
+      verAmt = sumBy(p => p.ltc, isPortableVer);
+      workAmt = sumBy(p => p.ltc, isWorkVer);
+    }
+
+    const isWard = t.unit === "ward";
+    const unitSuffix = t.unit === "monthly" ? "/mo" : "";
+    const pct = isWard ? (covText !== "Pending Doc" ? 100 : 0) : (t.targetSgd > 0 ? Math.min(100, (verAmt / t.targetSgd) * 100) : 100);
+    const selfInsuredOk = t.selfInsurable && liquidBufferSgd >= t.targetSgd && t.targetSgd > 0;
+
+    let statusPill = "";
+    if (isWard) {
+      statusPill = covText !== "Pending Doc"
+        ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ Right-Sized</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300">⚠️ Pending Doc</span>`;
+    } else if (verAmt >= t.targetSgd) {
+      statusPill = selfInsuredOk
+        ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ Covered + Self-Insured</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ 100% On Target</span>`;
+    } else {
+      const gap = t.targetSgd - verAmt;
+      statusPill = selfInsuredOk
+        ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300">🛡️ Liquid NW Covers Gap</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400">Gap: ${fmt0(gap)}${unitSuffix}</span>`;
+    }
+
+    const pendingLayers = [];
+    if ((t.key === "death" || t.key === "ltc") && unvPolicies.some(p => p.layer === "Statutory")) {
+      pendingLayers.push("CPF Statutory: Pending Doc");
+    }
+    if ((t.key === "hospital" || t.key === "death" || t.key === "disability") && unvPolicies.some(p => p.layer === "Company")) {
+      pendingLayers.push("Work Cover: Pending Doc");
+    }
+
+    return `
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col justify-between space-y-2.5">
+        <div>
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="text-xs text-slate-400 uppercase font-semibold">${t.label}</div>
+              <div class="text-lg font-bold text-slate-100 mt-0.5 tabular-nums">
+                ${isWard ? covText : `${fmt0(verAmt)}${unitSuffix}`}
+              </div>
+            </div>
+            ${statusPill}
+          </div>
+          <div class="flex justify-between text-xs text-slate-400 mt-2 tabular-nums">
+            <span>Target: <strong class="text-slate-200">${isWard ? t.targetText : fmt0(t.targetSgd) + unitSuffix}</strong></span>
+            <span>Horizon: <strong class="text-slate-300">${t.stepDownYear}</strong></span>
+          </div>
+          <div class="h-2 rounded-full bg-slate-950 overflow-hidden mt-1.5">
+            <div class="h-full rounded-full ${pct >= 100 ? 'bg-emerald-400' : 'bg-amber-400'}" style="width:${pct.toFixed(0)}%"></div>
+          </div>
+        </div>
+        <div class="space-y-1.5 pt-1 border-t border-slate-800/70 text-xs">
+          ${workAmt > 0 ? `<div class="text-sky-300">+ Work (Non-Portable): <strong>${fmt0(workAmt)}${unitSuffix}</strong></div>` : ""}
+          ${selfInsuredOk ? `<div class="text-emerald-300/90">💡 Self-Insurance Check: Liquid NW (${fmt0(liquidBufferSgd)}) exceeds ${fmt0(t.targetSgd)} target.</div>` : ""}
+          <div class="text-slate-400 leading-relaxed">${t.rationale}</div>
+          ${pendingLayers.length ? `
+            <div class="flex flex-wrap gap-1.5 pt-0.5">
+              ${pendingLayers.map(pl => `<button onclick="activeTab='docs';renderApp()" class="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 hover:bg-amber-500/20">📎 ${pl}</button>`).join("")}
+            </div>` : ""}
+        </div>
+      </div>`;
+  }).join("");
+
+  // Contacts deduplicated from verified policies
+  const contacts = Array.from(new Set(verPolicies.map(p => `${p.insurer}: ${p.contact}`).filter(s => !s.endsWith(": "))));
+
+  return `
+    <!-- Top 4 Advisor KPIs -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-sky-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Annual Cash Outflow</div>
+        <div class="text-2xl font-bold mt-1 text-slate-100 tabular-nums">${fmt0(grossCashYr)}<span class="text-xs font-normal text-slate-400">/yr (${fmt0(grossCashYr/12)}/mo)</span></div>
+        <div class="text-xs text-emerald-400 mt-0.5 tabular-nums">Net after Cash Bonus: <strong>${fmt0(netCashYr)}/yr</strong> (${fmt0(netCashYr/12)}/mo)</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">CPF MediSave Funded</div>
+        <div class="text-2xl font-bold mt-1 text-emerald-400 tabular-nums">${fmt0(medisaveYr)}<span class="text-xs font-normal text-slate-400">/yr</span></div>
+        <div class="text-xs text-slate-400 mt-0.5">S$0 cash outflow • Shield + CareShield</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-violet-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Self-Insurance Buffer</div>
+        <div class="text-2xl font-bold mt-1 text-violet-400 tabular-nums">${liquidBufferSgd > 0 ? fmt0(liquidBufferSgd) : "—"}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Live Liquid NW (Ex-CPF/SRS)</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Next Policy Renewal</div>
+        <div class="text-xl font-bold mt-1 text-amber-300 tabular-nums">${nextRen ? nextRen.renewal : "—"}</div>
+        <div class="text-xs text-slate-400 mt-0.5 truncate">${nextRen ? `${nextRen.name.split("(")[0].trim()} (${fmt(nextRen.cashPrem || nextRen.medisavePrem)})` : "All current"}</div>
+      </div>
+    </div>
+
+    ${unvPolicies.length ? `
+    <div class="bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="text-amber-200">
+        <strong>Zero-Assumption Mode:</strong> Only verified PDFs count in the totals below. <strong>${unvPolicies.length} layer(s)</strong> (${unvPolicies.map(u => u.insurer).join(", ")}) have S$0 assumed until uploaded.
+      </div>
+      <button onclick="activeTab='docs';renderApp()" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold shrink-0">View How to Get Docs →</button>
+    </div>` : ""}
+
+    <!-- 5-Pillar Coverage Adequacy & Self-Insurance Matrix -->
+    <div>
+      <div class="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
+        <h2 class="text-sm font-bold">1. Coverage Adequacy vs. Custom Strategy &amp; Self-Insurance</h2>
+        <span class="text-xs text-slate-400">Portable personal cover shown in bars; non-portable work cover badged separately</span>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        ${pillarCardsHtml}
+      </div>
+    </div>
+
+    <!-- Coverage Step-Down Timeline by Year / Age -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div>
+        <h2 class="text-sm font-bold">2. Coverage Step-Down Roadmap (Planned Self-Insurance Transitions)</h2>
+        <p class="text-xs text-slate-400">How your insurance intentionally tapers off as your investment portfolio compounds — avoiding lifetime overpayment.</p>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-emerald-400 border border-slate-800">
+          <div class="font-bold text-emerald-400">Now → 2044 (Age 32–50)</div>
+          <div class="text-slate-300 mt-1">Full 5-pillar shield active: A-Ward Hospital, S$560k Death, S$100k ECI, S$250k LCI, S$6k/mo Disability.</div>
+        </div>
+        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-sky-400 border border-slate-800">
+          <div class="font-bold text-sky-400">12 Dec 2044 (Age 50)</div>
+          <div class="text-slate-300 mt-1"><strong>Early CI (S$100k)</strong> expires by design (saves S$210.50/yr). Liquid portfolio self-insures 1–2 yr recovery.</div>
+        </div>
+        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-indigo-400 border border-slate-800">
+          <div class="font-bold text-indigo-400">Age 60 (Statutory DPS)</div>
+          <div class="text-slate-300 mt-1"><strong>CPF DPS</strong> statutory cover steps down/ends at Age 60 (<em>Pending CPF Insurance PDF verification</em>).</div>
+        </div>
+        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-violet-400 border border-slate-800">
+          <div class="font-bold text-violet-400">12 Dec 2058 (Age 65)</div>
+          <div class="text-slate-300 mt-1"><strong>GREAT Term (S$500k), Late CI (S$250k) &amp; PayAssure (S$6k/mo)</strong> end (saves S$1,654/yr) at retirement.</div>
+        </div>
+        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-amber-400 border border-slate-800">
+          <div class="font-bold text-amber-400">Age 65+ (Lifetime Floor)</div>
+          <div class="text-slate-300 mt-1"><strong>Hospital Shield</strong> + <strong>CareShield (+S$1.5k/mo + Gov Base)</strong> + <strong>Whole Life (S$60k / Surrender Value)</strong> continue for life.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Policy Schedule & Annual Renewal Calendar -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <div class="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <h2 class="text-sm font-bold">3. Full Policy Ledger &amp; Annual Renewal Calendar</h2>
+        <span class="text-xs text-slate-400">Budgeting Sinking Fund: <strong>${fmt(grossCashYr / 12)}/mo Gross</strong> (${fmt(netCashYr / 12)}/mo Net)</span>
+      </div>
+      <table class="w-full text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-slate-800 text-slate-400 uppercase">
+            <th class="text-left py-2 pr-2">Policy &amp; No.</th>
+            <th class="text-left py-2 px-2">Layer</th>
+            <th class="text-left py-2 px-2">Benefits &amp; Notes</th>
+            <th class="text-right py-2 px-2">Gross Cash</th>
+            <th class="text-right py-2 px-2">Net Cash</th>
+            <th class="text-right py-2 px-2">MediSave</th>
+            <th class="text-left py-2 px-2">Expiry</th>
+            <th class="text-left py-2 pl-2">Next Renewal</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${policies.sort((a, b) => (a.verified === b.verified ? String(a.renewal).localeCompare(String(b.renewal)) : (a.verified ? -1 : 1))).map(p => `
+            <tr class="border-b border-slate-800/60 ${p.verified ? '' : 'opacity-75'}">
+              <td class="py-2 pr-2 whitespace-nowrap">
+                <div class="font-semibold text-slate-100">${p.name}</div>
+                <div class="text-[11px] text-slate-400">${p.insurer} • ${p.policyNo} (${p.owner})</div>
+              </td>
+              <td class="py-2 px-2 whitespace-nowrap">
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${p.layer === 'Personal' ? 'bg-sky-500/15 text-sky-300' : p.layer === 'Company' ? 'bg-amber-500/15 text-amber-300' : 'bg-violet-500/15 text-violet-300'}">${p.layer}</span>
+              </td>
+              <td class="py-2 px-2 text-slate-300 min-w-[220px]">${p.coverage}</td>
+              <td class="py-2 px-2 text-right tabular-nums whitespace-nowrap">${p.verified ? fmt(p.cashPrem) : "—"}</td>
+              <td class="py-2 px-2 text-right font-semibold tabular-nums whitespace-nowrap ${p.cashBonus > 0 ? 'text-emerald-400' : ''}">${p.verified ? fmt(p.netCashPrem) : "—"}</td>
+              <td class="py-2 px-2 text-right text-sky-300 tabular-nums whitespace-nowrap">${p.verified && p.medisavePrem > 0 ? fmt(p.medisavePrem) : "—"}</td>
+              <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${p.expiry}</td>
+              <td class="py-2 pl-2 font-semibold ${p.verified ? 'text-amber-300' : 'text-slate-500'} tabular-nums whitespace-nowrap">${p.verified ? p.renewal : 'Pending Doc'}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Emergency Claim Playbook & Contacts -->
+    <div class="bg-slate-900 border border-rose-500/30 rounded-xl p-4 space-y-3">
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <h2 class="text-sm font-bold text-rose-300">🚨 Emergency Claim Playbook &amp; Servicing Contacts (Shareable w/ Partner)</h2>
+        <span class="text-xs text-slate-400">Follow this order to protect no-claim discounts &amp; cap out-of-pocket bills</span>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+          <div class="font-bold text-emerald-400">Step 1: Claim Employer GHS First!</div>
+          <p class="text-slate-300 leading-relaxed">For any hospital/day-surgery bill, claim <strong>Company Group Medical</strong> first before touching personal Shield/Rider. Preserves your <strong>20% PRUWell discount</strong> (avoiding 1.4x–3x claims loading) AND earns up to <strong>S$150</strong> hospital incentive.</p>
+        </div>
+        <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+          <div class="font-bold text-sky-400">Step 2: Restructured A-Ward / Panel Pre-Auth</div>
+          <p class="text-slate-300 leading-relaxed">Request a <strong>Letter of Guarantee / Pre-Authorization</strong> via panel specialists or restructured A-Ward before admission so co-pay is strictly capped at <strong>5% (max S$3,000/yr)</strong>.</p>
+        </div>
+        <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+          <div class="font-bold text-amber-300">Step 3: Emergency Hotlines &amp; Agents</div>
+          <ul class="space-y-1 text-slate-300">
+            ${contacts.map(c => `<li>• ${c}</li>`).join("")}
+          </ul>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* TAB 6: Unified Missing Statements & Insurance Verification Checklist */
+function renderMissingDocsTab(wb) {
+  const stmts = (wb.cardRules || [])
+    .filter(r => r.shortName === "__STMT__")
+    .map(r => {
+      const have = String(r.bonusRate || "").split(",").map(s => s.trim()).filter(Boolean);
+      const missing = String(r.rule || "").split(",").map(s => s.trim()).filter(Boolean);
+      const na = String(r.deadline || "").split(",").map(s => s.trim()).filter(s => /^\d{4}-\d{2}$/.test(s));
+      return {
+        label: r.fullName,
+        bank: r.bank,
+        last4: r.last4 || "",
+        kind: r.rewardType || "Credit Card",
+        have,
+        missing,
+        na,
+        haveCount: Number(r.minSpend || have.length),
+        expectedCount: Number(r.cap || (have.length + missing.length)),
+        missingCount: Number(r.annualFee || missing.length),
+        verdict: r.verdict || ""
+      };
+    });
+
+  const insDocs = (wb.cardRules || [])
+    .filter(r => r.shortName === "__INSDOC__")
+    .map(r => ({
+      title: r.fullName,
+      category: r.bank,
+      owner: r.last4 || "",
+      folder: r.rewardType || "Finance/Insurance/",
+      priority: r.bonusRate || "",
+      portal: r.deadline || "",
+      why: r.verdict || "",
+      steps: r.rule || ""
+    }));
+
+  const allMonths = Array.from(new Set(stmts.flatMap(s => [...s.have, ...s.missing, ...s.na]))).sort();
+  const totalPorted = stmts.reduce((a, s) => a + s.haveCount, 0);
+  const totalExpected = stmts.reduce((a, s) => a + s.expectedCount, 0);
+  const missingStmts = stmts.reduce((a, s) => a + s.missingCount, 0);
+  const pct = totalExpected > 0 ? (totalPorted / totalExpected) * 100 : 100;
+
+  const missingByMonth = {};
+  allMonths.forEach(m => { missingByMonth[m] = []; });
+  stmts.forEach(s => {
+    s.missing.forEach(m => {
+      if (!missingByMonth[m]) missingByMonth[m] = [];
+      missingByMonth[m].push(s);
+    });
+  });
+  const pendingMonths = allMonths.filter(m => (missingByMonth[m] || []).length > 0);
+
+  return `
+    <!-- Top Summary KPIs -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-rose-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Total Items Needed</div>
+        <div class="text-2xl font-bold mt-1 ${(missingStmts + insDocs.length) === 0 ? 'text-emerald-400' : 'text-rose-400'} tabular-nums">${missingStmts + insDocs.length}</div>
+        <div class="text-xs text-slate-400 mt-0.5">${missingStmts} monthly PDFs + ${insDocs.length} policy/CPF docs</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Monthly Statement Coverage</div>
+        <div class="text-2xl font-bold mt-1 ${pct >= 95 ? 'text-emerald-400' : 'text-amber-400'} tabular-nums">${stmts.length ? pct.toFixed(1) + '%' : '—'}</div>
+        <div class="text-xs text-slate-400 mt-0.5">${totalPorted} of ${totalExpected} active statements ported</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Insurance Docs Pending</div>
+        <div class="text-2xl font-bold mt-1 ${insDocs.length === 0 ? 'text-emerald-400' : 'text-amber-300'} tabular-nums">${insDocs.length}</div>
+        <div class="text-xs text-slate-400 mt-0.5">5 personal policies already verified ✅</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-sky-400 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Accounts Monitored</div>
+        <div class="text-2xl font-bold mt-1 text-sky-400 tabular-nums">${stmts.length}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Cards, Bank/PayLah &amp; IBKR</div>
+      </div>
+    </div>
+
+    <!-- Section 1: Missing Insurance, Statutory & 2027 Verification Docs (with Exact Steps) -->
+    ${insDocs.length ? `
+    <div class="bg-slate-900 border border-amber-500/40 rounded-xl p-4 space-y-3">
+      <div>
+        <h2 class="text-sm font-bold text-amber-300">1. Insurance &amp; Statutory Docs Needed (${insDocs.length}) — Step-by-Step How to Get</h2>
+        <p class="text-xs text-slate-400">Zero numbers are assumed for these items until you drop the PDF into Drive.</p>
+      </div>
+      <div class="grid grid-cols-1 gap-3">
+        ${insDocs.map(d => `
+          <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="font-bold text-slate-100 text-sm">${d.title}</div>
+              <div class="flex items-center gap-1.5">
+                <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-semibold">${d.category} • ${d.owner}</span>
+                <span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 font-semibold">${d.priority}</span>
+              </div>
+            </div>
+            <div class="text-slate-400"><strong>Why:</strong> ${d.why}</div>
+            <div class="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200">
+              <strong class="text-sky-400">How to download (${d.portal}):</strong> ${d.steps}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    </div>` : ""}
+
+    <!-- Section 2: Missing Monthly Expense & IBKR Statements -->
+    ${stmts.length ? `
+      ${missingStmts > 0 ? `
+      <div class="bg-slate-900 border border-rose-500/40 rounded-xl p-4 space-y-3">
+        <div>
+          <h2 class="text-sm font-bold text-rose-400">2. Monthly Statements Still Needed (${missingStmts})</h2>
+          <p class="text-xs text-slate-400">Drop into <code class="text-slate-300">Finance/${selectedScope === "household" ? "Household" : "Personal"}/Statements/YYYY-MM/</code>. <em>Tip for IBKR: IBKR Portal → Performance &amp; Reports → Statements → Activity → Period: Monthly → Download PDF.</em></p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          ${pendingMonths.map(m => `
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
+              <div class="text-xs font-bold text-amber-400 uppercase tracking-wide mb-2">${m} (${missingByMonth[m].length} missing)</div>
+              <ul class="space-y-1.5 text-xs">
+                ${missingByMonth[m].map(s => `
+                  <li class="flex items-center justify-between gap-2 text-slate-200">
+                    <span>• ${s.label}</span>
+                    <span class="text-[11px] text-slate-400 shrink-0">${s.last4 ? `(${s.last4})` : s.bank}</span>
+                  </li>
+                `).join("")}
+              </ul>
+            </div>
+          `).join("")}
+        </div>
+      </div>` : `
+      <div class="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 text-emerald-300 text-sm font-semibold">
+        ✅ 100% Complete — every active monthly bank, card &amp; IBKR statement is ported for ${allMonths.join(", ")}!
+      </div>`}
+
+      <details class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+        <summary class="text-sm font-bold cursor-pointer select-none">Full Month-by-Month Statement Matrix (${totalPorted}/${totalExpected} Ported — Click to Expand)</summary>
+        <p class="text-xs text-slate-400 mt-1 mb-3">Green = PDF ported • Red = missing • Grey N/A = not open yet, closed, or $0 no-statement month.</p>
+        <table class="w-full text-xs">
+          <thead class="text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="text-left py-2 pr-3">Account / Credit Card</th>
+              <th class="text-left py-2 px-2">Bank</th>
+              <th class="text-left py-2 px-2">Type</th>
+              ${allMonths.map(m => `<th class="text-center py-2 px-2">${m}</th>`).join("")}
+              <th class="text-right py-2 pl-2">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${stmts.sort((a, b) => b.missingCount - a.missingCount || a.bank.localeCompare(b.bank)).map(s => `
+              <tr class="border-b border-slate-800/60">
+                <td class="py-2 pr-3 font-semibold text-slate-100 whitespace-nowrap">${s.label} ${s.last4 ? `<span class="text-slate-400 font-normal">(${s.last4})</span>` : ""}</td>
+                <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${s.bank}</td>
+                <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${s.kind}</td>
+                ${allMonths.map(m => {
+                  const ok = s.have.includes(m);
+                  const isNa = s.na.includes(m);
+                  const cls = ok ? 'bg-emerald-500/15 text-emerald-400' : (isNa ? 'bg-slate-800 text-slate-400' : 'bg-rose-500/20 text-rose-400');
+                  const txt = ok ? '✅ Ported' : (isNa ? '➖ N/A' : '❌ Missing');
+                  return `<td class="py-2 px-2 text-center">
+                    <span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${cls}">${txt}</span>
+                  </td>`;
+                }).join("")}
+                <td class="py-2 pl-2 text-right whitespace-nowrap">${s.missingCount === 0 ? '<span class="text-emerald-400 font-semibold">Complete</span>' : `<span class="text-rose-400 font-semibold">Missing ${s.missingCount}</span>`}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </details>
+    ` : ""}
+
+    <!-- Section 3: Periodic Net Worth Cadence -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs space-y-2">
+      <h2 class="text-sm font-bold">3. Periodic Net Worth True-Up Cadence (Low-Toil Reference)</h2>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-slate-300">
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+          <div class="font-semibold text-emerald-400">Quarterly / On HDB OA Usage</div>
+          <div class="text-slate-400 mt-0.5"><strong>CPF Statement PDF:</strong> <code class="text-slate-300">cpf.gov.sg → My Statement</code> (true-up OA + SA/MA; auto-projected in between).</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+          <div class="font-semibold text-amber-400">Once a Year (Feb &amp; Sep)</div>
+          <div class="text-slate-400 mt-0.5"><strong>Feb:</strong> Hospital Shield Renewal Notice • <strong>Sep:</strong> Whole Life Bonus Statement (updates Surrender Value).</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+          <div class="font-semibold text-violet-400">Event-Driven Only (Zero Monthly Docs)</div>
+          <div class="text-slate-400 mt-0.5"><strong>Company Stock (RSUs)</strong>, <strong>SRS Fund Units</strong> &amp; <strong>SSB</strong> only need updates when shares vest, you trade, or redeem.</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderApp() {
+  const wb = curWB();
+  if (!wb) return;
+  renderHeaderControls(wb);
+  const el = document.getElementById("appView");
+  if (activeTab === "exp") el.innerHTML = renderExpensesTab(wb);
+  else if (activeTab === "guide") el.innerHTML = renderPocketGuideTab(wb);
+  else if (activeTab === "nw") el.innerHTML = renderNetWorthTab(wb);
+  else if (activeTab === "ins") el.innerHTML = renderInsuranceTab(wb);
+  else if (activeTab === "docs") el.innerHTML = renderMissingDocsTab(wb);
+  else el.innerHTML = renderCardsLabTab(wb);
+}
+
+/* Boot: consume magic link -> render cached instantly if present -> sync live */
+(function init() {
+  consumeMagicHash();
+  try {
+    const cached = localStorage.getItem(LS_CACHE);
+    if (cached) {
+      PAYLOAD = JSON.parse(cached);
+      document.getElementById("syncPill").textContent = "Cached (Syncing…)";
+      renderApp();
+    }
+  } catch (_) {}
+  syncLive(false);
+})();
+</script>
+</body>
+</html>

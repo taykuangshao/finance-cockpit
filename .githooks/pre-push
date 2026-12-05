@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Deterministic privacy & anti-bloat pre-push gate for public taykuangshao/finance-cockpit."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+CANONICAL_FILES = {
+    "AGENTS.md",
+    "README.md",
+    "index.html",
+    "manifest.json",
+    "icon.svg",
+    ".agents/environment.json",
+    ".githooks/pre-push",
+}
+
+PRIVACY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Google Drive / Sheet ID", re.compile(r"\b1[A-Za-z0-9_-]{31,45}\b")),
+    ("Apps Script Deployment ID", re.compile(r"script\.google\.com/macros/s/AKfy[A-Za-z0-9_-]+")),
+    ("Hardcoded Card Last-4", re.compile(r'last4\s*:\s*["\']\d{4}["\']')),
+]
+
+# One-way SHA-256 hashes of normalized personal names (no plain-text PII in repo)
+BLOCKED_NAME_HASHES = {
+    "ca09c338a51c00567720381b64d24fc841cdeeedf875f814e03a5b0516f07d84",
+    "f55a4f8c65618c18f9b50bb672776c81d4291e92b5a12a19764006a7b119a4fb",
+}
+WORD_RE = re.compile(r"[A-Za-z]+")
+
+
+def has_blocked_name(text: str) -> bool:
+    words = [w.lower() for w in WORD_RE.findall(text)]
+    for i, w in enumerate(words):
+        if hashlib.sha256(w.encode()).hexdigest() in BLOCKED_NAME_HASHES:
+            return True
+        if i + 1 < len(words):
+            bigram = w + words[i + 1]
+            if hashlib.sha256(bigram.encode()).hexdigest() in BLOCKED_NAME_HASHES:
+                return True
+    return False
+
+
+def main() -> int:
+    out = subprocess.check_output(["git", "-C", str(REPO_ROOT), "ls-files"], text=True)
+    tracked = {line.strip() for line in out.splitlines() if line.strip()}
+    errors: list[str] = []
+
+    extra = sorted(tracked - CANONICAL_FILES)
+    if extra:
+        errors.append(
+            f"Unlisted / bloat file(s) in `finance-cockpit`: {extra}. "
+            "Edit `index.html` in place instead of adding extra files, or update CANONICAL_FILES if intentional."
+        )
+
+    for rel in sorted(tracked):
+        if rel == ".githooks/pre-push":
+            continue
+        p = REPO_ROOT / rel
+        if not p.is_file():
+            continue
+        content = p.read_text(encoding="utf-8", errors="ignore")
+        for label, pat in PRIVACY_PATTERNS:
+            m = pat.search(content)
+            if m:
+                errors.append(f"PRIVACY LEAK ({label}) in `{rel}`: matched `{m.group(0)[:24]}...`")
+        if has_blocked_name(content):
+            errors.append(f"PRIVACY LEAK (Personal Name) in `{rel}`: matched blocked name hash")
+
+    if errors:
+        print("❌ PWA HYGIENE / PRIVACY GATE FAILED — PUSH BLOCKED:\n", file=sys.stderr)
+        for i, e in enumerate(errors, 1):
+            print(f"  {i}. {e}", file=sys.stderr)
+        return 1
+
+    print(f"✅ PWA hygiene & privacy gate passed ({len(tracked)} canonical files, 0 PII matches).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
