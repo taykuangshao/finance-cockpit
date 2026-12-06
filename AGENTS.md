@@ -12,3 +12,8 @@ All AI coding assistants and contributors working in this **PUBLIC** GitHub Page
 
 ## 3. Mandatory Pre-Push Gate
 - `.githooks/pre-push` runs automatically before every `git push` (configured via `.agents/environment.json`) and blocks any unlisted files or accidental PII/ID leaks.
+
+## 4. Branch-First & Review Before Push (Default Workflow)
+- **Never commit or push directly to `main`.** Always create a descriptive branch (e.g., `feat/...`, `fix/...`, `chore/...`) and commit changes locally on that branch.
+- **Do NOT run `git push` automatically.** Present a clear summary of the branch name, changed files, and check results, and wait for explicit user approval before pushing to GitHub or merging to `main`.
+
