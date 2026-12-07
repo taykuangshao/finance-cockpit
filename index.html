@@ -294,9 +294,16 @@ function renderHeaderControls(wb) {
     { id: "cards", label: "💳 Card Lab" },
     { id: "docs",  label: `📋 Missing Docs${totalMissingDocs > 0 ? ` (${totalMissingDocs})` : ""}` }
   ];
-  document.getElementById("mainTabs").innerHTML = tabs.map(t => `
-    <button onclick="activeTab='${t.id}';renderApp()" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${activeTab===t.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'}">${t.label}</button>
+  const tabsEl = document.getElementById("mainTabs");
+  tabsEl.innerHTML = tabs.map(t => `
+    <button data-tab="${t.id}" onclick="activeTab='${t.id}';renderApp()" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition shrink-0 ${activeTab===t.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'}">${t.label}</button>
   `).join("");
+  requestAnimationFrame(() => {
+    const activeBtn = tabsEl.querySelector(`[data-tab="${activeTab}"]`);
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ inline: "center", block: "nearest", behavior: "auto" });
+    }
+  });
 
   const sub = document.getElementById("subControls");
   if (activeTab === "exp") {
@@ -1027,6 +1034,20 @@ function renderCardsLabTab(wb) {
 }
 
 /* TAB 5: Scenario-Driven Insurance Coverage Cockpit (Passive View) */
+let LAST_PLAYBOOK_TEXT = "";
+function copyInsPlaybook(btn) {
+  if (!LAST_PLAYBOOK_TEXT) return;
+  const done = () => {
+    if (!btn) return;
+    const orig = btn.textContent;
+    btn.textContent = "✓ Copied!";
+    setTimeout(() => { btn.textContent = orig; }, 1800);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(LAST_PLAYBOOK_TEXT).then(done).catch(() => {});
+  }
+}
+
 function renderInsuranceTab(wb) {
   const allPolicies = (wb.cardRules || [])
     .filter(r => r.shortName === "__INS__")
@@ -1118,6 +1139,55 @@ function renderInsuranceTab(wb) {
 
   const isJointPol = p => p.layer === "Household" || p.owner.includes("&") || p.owner.includes("|");
 
+  function formatExpiryLines(expStr) {
+    const raw = String(expStr || "").trim();
+    if (!raw) return ["—"];
+    // Split component expiries like "12 Dec 2058 (ECI: 12 Dec 2044)" onto clean lines
+    const m = raw.match(/^([^(]+)\(([^)]+)\)$/);
+    if (m) {
+      const main = m[1].trim();
+      const sub = m[2].trim().replace(/^ECI:/i, "Early CI:");
+      return [main, sub];
+    }
+    return raw.split("•").map(s => s.trim()).filter(Boolean);
+  }
+
+  function linkifyContact(str) {
+    let out = String(str || "");
+    out = out.replace(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g,
+      '<a href="mailto:$1" class="text-sky-400 underline hover:text-sky-300">$1</a>');
+    out = out.replace(/(\+65[\s-]?\d{4}[\s-]?\d{4}|1800[\s-]?\d{3}[\s-]?\d{4}|\b[689]\d{3}[\s-]?\d{4}\b)/g, m => {
+      const tel = m.replace(/[\s-]/g, "");
+      return `<a href="tel:${tel}" class="text-sky-400 underline hover:text-sky-300 whitespace-nowrap">${m}</a>`;
+    });
+    return out;
+  }
+
+  function buildDeduplicatedContacts(policies) {
+    const byKey = new Map();
+    policies.forEach(p => {
+      if (!p.contact) return;
+      const parts = p.contact.split("•").map(s => s.trim()).filter(Boolean);
+      const shortName = p.name.split("(")[0].trim();
+      parts.forEach(part => {
+        const digits = (part.match(/\d{8,}/g) || []).join(",");
+        const normKey = digits || part.toLowerCase();
+        if (!byKey.has(normKey)) {
+          byKey.set(normKey, { label: part, policies: new Set([shortName]) });
+        } else {
+          const entry = byKey.get(normKey);
+          entry.policies.add(shortName);
+          if (part.length > entry.label.length) entry.label = part;
+        }
+      });
+    });
+    return Array.from(byKey.values()).map(v => ({
+      policiesLabel: Array.from(v.policies).join(", "),
+      contactPlain: v.label,
+      contactHtml: linkifyContact(v.label)
+    }));
+  }
+
   function twoToneBar(portAmt, workAmt, targetSgd) {
     const effWork = insPortableOnly ? 0 : workAmt;
     const totalHave = portAmt + effWork;
@@ -1140,17 +1210,17 @@ function renderInsuranceTab(wb) {
     const effTotal = havePort + (insPortableOnly ? 0 : haveWork);
     if (targetSgd <= 0) {
       return effTotal > 0
-        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ Covered</span>`
-        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-400">—</span>`;
+        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">✅ Covered</span>`
+        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-400 whitespace-nowrap">—</span>`;
     }
     if (havePort >= targetSgd) {
-      return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ Portable Covered</span>`;
+      return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">✅ Portable Covered</span>`;
     }
     if (!insPortableOnly && effTotal >= targetSgd) {
-      return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300">⚡ Work-Boosted</span>`;
+      return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300 whitespace-nowrap">⚡ Work-Boosted</span>`;
     }
     const gap = targetSgd - effTotal;
-    return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400">⚠️ Gap ${fmt0(gap)}${unitSuffix}</span>`;
+    return `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 whitespace-nowrap">⚠️ Gap ${fmt0(gap)}${unitSuffix}</span>`;
   }
 
   function summarizeOwner(ownerName) {
@@ -1168,6 +1238,7 @@ function renderInsuranceTab(wb) {
       tgts,
       portHosp: ownPols.filter(isPort).map(p => p.hosp).filter(Boolean).join(" • "),
       workHosp: ownPols.filter(isWork).map(p => p.hosp).filter(Boolean).join(" • "),
+      workAncillary: ownPols.filter(isWork).map(p => p.ancillary).filter(Boolean).join(" • "),
       portEci: sum(p => p.eci, isPort),
       workEci: sum(p => p.eci, isWork),
       portLci: sum(p => p.lci, isPort),
@@ -1201,45 +1272,73 @@ function renderInsuranceTab(wb) {
     const tLtc  = prof.tgts.ltc || { targetSgd: 0, stepDownYear: "Lifetime", strategyNote: "", rationale: "" };
     const tDth  = prof.tgts.death || { targetSgd: 0, stepDownYear: "—", strategyNote: "", rationale: "" };
 
+    // C1: Dynamic "Lost if you leave your job" summary banner when Portable-Only is active
+    const lostItems = [];
+    if (prof.workHosp) lostItems.push(`Employer Medical (${prof.workHosp})`);
+    if (prof.workDis > 0) lostItems.push(`${fmt0(prof.workDis)}/mo Work Disability`);
+    if (prof.workDeath > 0) lostItems.push(`${fmt0(prof.workDeath)} Employer Group Life`);
+    if (prof.workAncillary) lostItems.push(prof.workAncillary);
+
+    const lostBanner = (insPortableOnly && lostItems.length)
+      ? `<div class="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-2.5 text-xs text-amber-100">
+           <strong class="text-amber-300">🛡️ Lost if you leave your job:</strong> ${lostItems.join(" • ")}
+         </div>`
+      : "";
+
     // 1. Hospital Scenario Card
     const hospBadge = (!insPortableOnly && prof.workHosp)
-      ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">⚡ S$0 Co-Pay (Work 1st)</span>`
+      ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">⚡ S$0 Co-Pay (Work 1st)</span>`
       : (prof.portHosp
-        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ Portable Shield Active</span>`
-        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300">⚠️ Pending Policy</span>`);
-    const hospPols = prof.policies.filter(p => p.hosp);
+        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">✅ Portable Shield Active</span>`
+        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 whitespace-nowrap">⚠️ Pending Policy</span>`);
+    const hospPols = prof.policies.filter(p => p.hosp && (!insPortableOnly || p.layer !== "Company"));
+    const hospNote = insPortableOnly
+      ? (prof.portHosp
+          ? `Portable lifetime floor active: ${prof.portHosp}. Request panel pre-authorization before admission to cap out-of-pocket bills.`
+          : "No portable Hospital Shield policy recorded yet.")
+      : (tHosp.strategyNote || tHosp.rationale);
 
-    // 2. Critical Illness Scenario Card (Early + Late)
+    // 2. Critical Illness Scenario Card (Early + Severe)
     const eciEff = prof.portEci + (insPortableOnly ? 0 : prof.workEci);
     const lciEff = prof.portLci + (insPortableOnly ? 0 : prof.workLci);
     const ciAllOk = prof.portEci >= tEci.targetSgd && prof.portLci >= tLci.targetSgd;
     const ciEffOk = eciEff >= tEci.targetSgd && lciEff >= tLci.targetSgd;
     const ciBadge = ciAllOk
-      ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ Portable Covered</span>`
+      ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">✅ Portable Covered</span>`
       : (ciEffOk
-        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300">⚡ Work-Boosted</span>`
-        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400">⚠️ Gap Detected</span>`);
+        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300 whitespace-nowrap">⚡ Work-Boosted</span>`
+        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 whitespace-nowrap">⚠️ Gap Detected</span>`);
     const ciPols = prof.policies.filter(p => p.eci > 0 || p.lci > 0);
 
-    // 3. Disability Scenario Card (Working-Age + Lifetime ADL)
+    // 3. Disability Scenario Card (Working-Age + Lifetime Daily Living Care)
     const disEff = prof.portDis + (insPortableOnly ? 0 : prof.workDis);
     const ltcEff = prof.portLtc + (insPortableOnly ? 0 : prof.workLtc);
     const disAllOk = prof.portDis >= tDis.targetSgd && prof.portLtc >= tLtc.targetSgd;
     const disEffOk = disEff >= tDis.targetSgd && ltcEff >= tLtc.targetSgd;
     const disBadge = disAllOk
-      ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">✅ Portable Covered</span>`
+      ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">✅ Portable Covered</span>`
       : (disEffOk
-        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300">⚡ Work-Boosted</span>`
-        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400">⚠️ Gap Detected</span>`);
-    const disPols = prof.policies.filter(p => p.dis > 0 || p.ltc > 0);
+        ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300 whitespace-nowrap">⚡ Work-Boosted</span>`
+        : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 whitespace-nowrap">⚠️ Gap Detected</span>`);
+    const disPols = prof.policies.filter(p => (p.dis > 0 || p.ltc > 0) && (!insPortableOnly || p.layer !== "Company"));
+    const disNote = insPortableOnly
+      ? `Portable income floor: ${fmt0(prof.portDis)}/mo to ${tDis.stepDownYear} + ${fmt0(prof.portLtc)}/mo lifetime Daily Living Care (ADL).`
+      : (tDis.strategyNote || tLtc.strategyNote);
 
     // 4. Death / TPD & Mortgage Scenario Card
     const dthEff = prof.portDeath + (insPortableOnly ? 0 : prof.workDeath);
     const dthBadge = statusBadgeFor(prof.portDeath, prof.workDeath, tDth.targetSgd);
-    const dthPols = prof.policies.filter(p => p.death > 0);
+    const dthPols = prof.policies.filter(p => p.death > 0 && (!insPortableOnly || p.layer !== "Company"));
     const ownerInMortgage = mortgageMeta && mortgageMeta.owner.split("|").map(s => s.trim()).includes(ownerName);
     const mortShare = ownerInMortgage ? mortgageMeta.shareSgd : 0;
     const mortSurplus = prof.portDeath - mortShare;
+    const dthNote = insPortableOnly
+      ? (mortShare > 0
+          ? (mortSurplus >= 0
+              ? `Portable payout (${fmt0(prof.portDeath)}) clears your ${fmt0(mortShare)} mortgage share with ${fmt0(mortSurplus)} remaining for family.`
+              : `Portable payout (${fmt0(prof.portDeath)}) leaves a ${fmt0(Math.abs(mortSurplus))} mortgage shortfall before liquid net worth.`)
+          : `Portable Death / TPD payout: ${fmt0(prof.portDeath)} (employer group life excluded).`)
+      : (tDth.strategyNote || tDth.rationale);
 
     // Ancillary secondary cover (Property Fire + Personal Accident / Travel)
     const ancillaryPols = allPolicies.filter(p =>
@@ -1247,8 +1346,10 @@ function renderInsuranceTab(wb) {
     );
 
     return `
-      <!-- 2x2 Laptop Scenario Coverage Grid -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      ${lostBanner}
+
+      <!-- 2x2 Laptop Scenario Coverage Grid (items-start prevents neighbor stretching) -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
 
         <!-- SCENARIO 1: HOSPITAL & SURGERY -->
         <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-3.5">
@@ -1263,28 +1364,28 @@ function renderInsuranceTab(wb) {
 
             <div class="rounded-lg bg-slate-950/80 border border-slate-800/80 divide-y divide-slate-800/70 text-xs">
               ${prof.workHosp ? `
-              <div class="px-3 py-2 flex items-center justify-between gap-2 ${insPortableOnly ? 'opacity-40 line-through' : ''}">
-                <span class="text-sky-300 font-medium">● Employer 1st Line</span>
-                <span class="font-semibold text-slate-100 text-right">${prof.workHosp}</span>
+              <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 ${insPortableOnly ? 'opacity-40 line-through' : ''}">
+                <span class="text-sky-300 font-medium">● Employer Medical (Claim 1st)</span>
+                <span class="font-semibold text-slate-100 sm:text-right">${prof.workHosp}</span>
               </div>` : ""}
-              <div class="px-3 py-2 flex items-center justify-between gap-2">
+              <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2">
                 <span class="text-emerald-400 font-medium">● Portable Lifetime Floor</span>
-                <span class="font-semibold text-slate-100 text-right">${prof.portHosp || "None"}</span>
+                <span class="font-semibold text-slate-100 sm:text-right">${prof.portHosp || "None"}</span>
               </div>
-              <div class="px-3 py-2 flex items-center justify-between gap-2 bg-slate-900/40">
+              <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 bg-slate-900/40">
                 <span class="text-slate-400">Target Benchmark</span>
-                <span class="font-medium text-slate-300 text-right">${tHosp.targetText || "Restructured A-Ward"}</span>
+                <span class="font-medium text-slate-300 sm:text-right">${tHosp.targetText || "Restructured A-Ward"}</span>
               </div>
             </div>
           </div>
 
           <div class="space-y-2 pt-1 border-t border-slate-800/70 text-xs">
-            <p class="text-slate-300 leading-relaxed">${tHosp.strategyNote || tHosp.rationale}</p>
+            <p class="text-slate-300 leading-relaxed">${hospNote}</p>
             <details class="text-slate-400">
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Policy Breakdown (${hospPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
-                ${hospPols.map(p => `<div><strong class="text-slate-200">${p.name}</strong> (${p.layer}) — ${p.coverage}</div>`).join("")}
-                ${tHosp.rationale ? `<div class="text-slate-400 pt-1">${tHosp.rationale}</div>` : ""}
+                ${hospPols.map(p => `<div><strong class="text-slate-200">${p.name}</strong> (${p.layer}) — ${p.layer === "Company" ? p.hosp : p.coverage}</div>`).join("")}
+                ${tHosp.rationale && !insPortableOnly ? `<div class="text-slate-400 pt-1">${tHosp.rationale}</div>` : ""}
               </div>
             </details>
           </div>
@@ -1303,16 +1404,16 @@ function renderInsuranceTab(wb) {
 
             <div class="space-y-3 text-xs">
               <div class="space-y-1">
-                <div class="flex items-baseline justify-between gap-2">
-                  <span class="text-slate-300 font-medium">Early / Intermediate CI <span class="text-slate-500 font-normal">(to ${tEci.stepDownYear})</span></span>
+                <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
+                  <span class="text-slate-300 font-medium">Early-Stage CI <span class="text-slate-500 font-normal">(to ${tEci.stepDownYear})</span></span>
                   <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(eciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tEci.targetSgd)} need</span></span>
                 </div>
                 ${twoToneBar(prof.portEci, prof.workEci, tEci.targetSgd)}
               </div>
 
               <div class="space-y-1">
-                <div class="flex items-baseline justify-between gap-2">
-                  <span class="text-slate-300 font-medium">Late CI / Non-CDL Cancer <span class="text-slate-500 font-normal">(to ${tLci.stepDownYear})</span></span>
+                <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
+                  <span class="text-slate-300 font-medium">Severe CI &amp; Cancer Drugs <span class="text-slate-500 font-normal">(to ${tLci.stepDownYear})</span></span>
                   <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(lciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tLci.targetSgd)} need</span></span>
                 </div>
                 ${twoToneBar(prof.portLci, prof.workLci, tLci.targetSgd)}
@@ -1326,8 +1427,8 @@ function renderInsuranceTab(wb) {
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Step-Down Plan (${ciPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
                 ${ciPols.map(p => `<div><strong class="text-slate-200">${p.name}</strong> (${p.expiry}) — ${p.coverage}</div>`).join("")}
-                ${tEci.rationale ? `<div class="pt-1"><strong>Early CI:</strong> ${tEci.rationale}</div>` : ""}
-                ${tLci.rationale ? `<div><strong>Late CI:</strong> ${tLci.rationale}</div>` : ""}
+                ${tEci.rationale ? `<div class="pt-1"><strong>Early-Stage CI:</strong> ${tEci.rationale}</div>` : ""}
+                ${tLci.rationale ? `<div><strong>Severe CI:</strong> ${tLci.rationale}</div>` : ""}
                 ${liquidBufferSgd > 0 ? `<div class="text-emerald-400/90">Liquid Net Worth self-insurance cushion: ${fmt0(liquidBufferSgd)}</div>` : ""}
               </div>
             </details>
@@ -1347,8 +1448,8 @@ function renderInsuranceTab(wb) {
 
             <div class="space-y-3 text-xs">
               <div class="space-y-1">
-                <div class="flex items-baseline justify-between gap-2">
-                  <span class="text-slate-300 font-medium">Working-Age Income <span class="text-slate-500 font-normal">(to ${tDis.stepDownYear})</span></span>
+                <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
+                  <span class="text-slate-300 font-medium">Income Replacement <span class="text-slate-500 font-normal">(to ${tDis.stepDownYear})</span></span>
                   <span class="tabular-nums">
                     <strong class="text-emerald-400 text-sm">${fmt0(prof.portDis)}/mo</strong>
                     ${!insPortableOnly && prof.workDis > 0 ? `<span class="text-sky-300 font-semibold"> + ${fmt0(prof.workDis)}/mo work</span>` : ""}
@@ -1359,8 +1460,8 @@ function renderInsuranceTab(wb) {
               </div>
 
               <div class="space-y-1">
-                <div class="flex items-baseline justify-between gap-2">
-                  <span class="text-slate-300 font-medium">Severe ADL Care <span class="text-slate-500 font-normal">(${tLtc.stepDownYear})</span></span>
+                <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
+                  <span class="text-slate-300 font-medium">Daily Living Care (ADL) <span class="text-slate-500 font-normal">(${tLtc.stepDownYear})</span></span>
                   <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(ltcEff)}/mo</strong> <span class="text-slate-400">/ ${fmt0(tLtc.targetSgd)}/mo need</span></span>
                 </div>
                 ${twoToneBar(prof.portLtc, prof.workLtc, tLtc.targetSgd)}
@@ -1369,13 +1470,13 @@ function renderInsuranceTab(wb) {
           </div>
 
           <div class="space-y-2 pt-1 border-t border-slate-800/70 text-xs">
-            <p class="text-slate-300 leading-relaxed">${tDis.strategyNote || tLtc.strategyNote}</p>
+            <p class="text-slate-300 leading-relaxed">${disNote}</p>
             <details class="text-slate-400">
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Payout Terms (${disPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
                 ${disPols.map(p => `<div><strong class="text-slate-200">${p.name}</strong> (${p.layer}) — ${p.coverage}</div>`).join("")}
-                ${tDis.rationale ? `<div class="pt-1"><strong>Working-Age:</strong> ${tDis.rationale}</div>` : ""}
-                ${tLtc.rationale ? `<div><strong>Lifetime ADL:</strong> ${tLtc.rationale}</div>` : ""}
+                ${tDis.rationale ? `<div class="pt-1"><strong>Income Replacement:</strong> ${tDis.rationale}</div>` : ""}
+                ${tLtc.rationale ? `<div><strong>Daily Living Care:</strong> ${tLtc.rationale}</div>` : ""}
               </div>
             </details>
           </div>
@@ -1394,18 +1495,18 @@ function renderInsuranceTab(wb) {
 
             <div class="space-y-2.5 text-xs">
               <div class="space-y-1">
-                <div class="flex items-baseline justify-between gap-2">
+                <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
                   <span class="text-slate-300 font-medium">Lump-Sum Payout <span class="text-slate-500 font-normal">(Term to ${tDth.stepDownYear})</span></span>
-                  <span class="tabular-nums">
-                    <strong class="text-slate-100 text-sm">${fmt0(dthEff)}</strong>
-                    <span class="text-slate-400"> (${fmt0(prof.portDeath)} portable${!insPortableOnly && prof.workDeath > 0 ? ` + ${fmt0(prof.workDeath)} work` : ""}) / ${fmt0(tDth.targetSgd)} need</span>
-                  </span>
+                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(dthEff)}</strong> <span class="text-slate-400">/ ${fmt0(tDth.targetSgd)} need</span></span>
                 </div>
                 ${twoToneBar(prof.portDeath, prof.workDeath, tDth.targetSgd)}
+                <div class="text-[11px] text-slate-400 tabular-nums">
+                  ${fmt0(prof.portDeath)} portable${!insPortableOnly && prof.workDeath > 0 ? ` + ${fmt0(prof.workDeath)} employer group life` : ""}
+                </div>
               </div>
 
               ${mortShare > 0 ? `
-              <div class="px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800/80 flex items-center justify-between gap-2 tabular-nums">
+              <div class="px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 tabular-nums">
                 <span class="text-slate-400">Mortgage Share Stress-Test (${fmt0(mortShare)})</span>
                 <span class="font-semibold ${mortSurplus >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
                   ${mortSurplus >= 0 ? `Clears loan + ${fmt0(mortSurplus)} portable buffer` : `Shortfall: ${fmt0(Math.abs(mortSurplus))}`}
@@ -1415,7 +1516,7 @@ function renderInsuranceTab(wb) {
           </div>
 
           <div class="space-y-2 pt-1 border-t border-slate-800/70 text-xs">
-            <p class="text-slate-300 leading-relaxed">${tDth.strategyNote || tDth.rationale}</p>
+            <p class="text-slate-300 leading-relaxed">${dthNote}</p>
             <details class="text-slate-400">
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Step-Down Plan (${dthPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
@@ -1435,8 +1536,8 @@ function renderInsuranceTab(wb) {
         <div class="flex flex-wrap items-center gap-2">
           ${ancillaryPols.map(p => {
             const muted = insPortableOnly && p.layer === "Company";
-            return `<span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 ${muted ? 'opacity-40 line-through' : ''}">
-              <strong class="${p.layer === 'Company' ? 'text-sky-300' : 'text-violet-300'}">${p.layer}:</strong> ${p.ancillary}
+            return `<span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 ${muted ? 'text-slate-500 line-through opacity-60' : 'text-slate-200'}">
+              <strong class="${muted ? 'text-slate-500' : (p.layer === 'Company' ? 'text-sky-300' : 'text-violet-300')}">${p.layer}:</strong> ${p.ancillary}${muted ? ' (Inactive)' : ''}
             </span>`;
           }).join("")}
         </div>
@@ -1447,10 +1548,10 @@ function renderInsuranceTab(wb) {
     const profiles = owners.map(o => summarizeOwner(o));
     const cellFor = (prof, scenarioKey) => {
       if (!prof.hasPolicies) {
-        return `<span class="text-slate-500">📋 Pending Docs</span>`;
+        return `<span class="text-slate-500 whitespace-nowrap">📋 Pending Docs</span>`;
       }
       if (scenarioKey === "hosp") {
-        if (!insPortableOnly && prof.workHosp) return `<span class="text-emerald-400 font-semibold">⚡ $0 OOP (Work)</span><div class="text-[11px] text-slate-400">${prof.portHosp}</div>`;
+        if (!insPortableOnly && prof.workHosp) return `<span class="text-emerald-400 font-semibold whitespace-nowrap">⚡ S$0 Co-Pay (Work)</span><div class="text-[11px] text-slate-400">${prof.portHosp}</div>`;
         return `<span class="text-emerald-400 font-semibold">✅ ${prof.portHosp || "Covered"}</span>`;
       }
       if (scenarioKey === "ci") {
@@ -1459,68 +1560,89 @@ function renderInsuranceTab(wb) {
         const eHave = prof.portEci + (insPortableOnly ? 0 : prof.workEci);
         const lHave = prof.portLci + (insPortableOnly ? 0 : prof.workLci);
         const ok = eHave >= eTgt && lHave >= lTgt;
-        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums">${ok ? '✅' : '⚠️'} ${fmt0(eHave)} ECI / ${fmt0(lHave)} LCI</span>`;
+        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums whitespace-nowrap">${ok ? '✅' : '⚠️'} ${fmt0(eHave)} Early / ${fmt0(lHave)} Severe</span>`;
       }
       if (scenarioKey === "dis") {
         const dTgt = (prof.tgts.disability && prof.tgts.disability.targetSgd) || 0;
         const dHave = prof.portDis + (insPortableOnly ? 0 : prof.workDis);
         const ok = dHave >= dTgt;
-        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums">${ok ? '✅' : '⚠️'} ${fmt0(prof.portDis)}/mo${!insPortableOnly && prof.workDis > 0 ? ` (+${fmt0(prof.workDis)} work)` : ""}</span>
-                <div class="text-[11px] text-slate-400 tabular-nums">ADL: ${fmt0(prof.portLtc)}/mo lifetime</div>`;
+        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums whitespace-nowrap">${ok ? '✅' : '⚠️'} ${fmt0(prof.portDis)}/mo${!insPortableOnly && prof.workDis > 0 ? ` (+${fmt0(prof.workDis)} work)` : ""}</span>
+                <div class="text-[11px] text-slate-400 tabular-nums">Daily Care: ${fmt0(prof.portLtc)}/mo</div>`;
       }
       const dthTgt = (prof.tgts.death && prof.tgts.death.targetSgd) || 0;
       const dthHave = prof.portDeath + (insPortableOnly ? 0 : prof.workDeath);
       const ok = dthHave >= dthTgt;
-      return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums">${ok ? '✅' : '⚠️'} ${fmt0(dthHave)}</span>
+      return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums whitespace-nowrap">${ok ? '✅' : '⚠️'} ${fmt0(dthHave)}</span>
               <div class="text-[11px] text-slate-400 tabular-nums">${fmt0(prof.portDeath)} portable</div>`;
     };
 
     return `
-      <!-- 1. Couple 4-Scenario Readiness Matrix -->
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto space-y-2.5">
+      <!-- 1. Couple 4-Scenario Readiness Matrix (Table on Desktop, Cards on Mobile) -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <h3 class="text-sm font-bold text-slate-100">Couple Scenario Readiness Matrix</h3>
-          <span class="text-xs text-slate-400">Click either partner to open their full 2×2 scenario breakdown</span>
+          <span class="text-xs text-slate-400">Open either partner for their full 2×2 scenario breakdown</span>
         </div>
-        <table class="w-full text-xs border-collapse">
-          <thead>
-            <tr class="border-b border-slate-800 text-slate-400 uppercase">
-              <th class="text-left py-2 pr-3">Partner</th>
-              <th class="text-left py-2 px-2">🏥 Hospital</th>
-              <th class="text-left py-2 px-2">🎗️ Critical Illness</th>
-              <th class="text-left py-2 px-2">🦽 Disability</th>
-              <th class="text-left py-2 px-2">🏠 Death / Mortgage</th>
-              <th class="text-left py-2 px-2">Status</th>
-              <th class="text-right py-2 pl-2">Detail</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${profiles.map(pr => {
-              const rev = reviewByOwner[pr.owner];
-              const escOwner = String(pr.owner).replace(/'/g, "\\'");
-              return `
-                <tr class="border-b border-slate-800/60 hover:bg-slate-800/30">
-                  <td class="py-2.5 pr-3 font-bold text-slate-100 whitespace-nowrap">👤 ${pr.owner}</td>
-                  <td class="py-2.5 px-2">${cellFor(pr, "hosp")}</td>
-                  <td class="py-2.5 px-2">${cellFor(pr, "ci")}</td>
-                  <td class="py-2.5 px-2">${cellFor(pr, "dis")}</td>
-                  <td class="py-2.5 px-2">${cellFor(pr, "death")}</td>
-                  <td class="py-2.5 px-2 whitespace-nowrap">
-                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${pr.hasPolicies ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-300'}">${rev ? rev.title : (pr.hasPolicies ? "Verified" : "Pending")}</span>
-                  </td>
-                  <td class="py-2.5 pl-2 text-right whitespace-nowrap">
-                    ${pr.hasPolicies
-                      ? `<button onclick="activeInsOwner='${escOwner}';renderApp()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold">Open 2×2 →</button>`
-                      : `<button onclick="activeTab='docs';renderApp()" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold">Onboarding Steps →</button>`}
-                  </td>
-                </tr>`;
-            }).join("")}
-          </tbody>
-        </table>
+
+        <!-- Desktop Table -->
+        <div class="hidden md:block overflow-x-auto">
+          <table class="w-full text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400 uppercase">
+                <th class="text-left py-2 pr-3">Partner</th>
+                <th class="text-left py-2 px-2">🏥 Hospital</th>
+                <th class="text-left py-2 px-2">🎗️ Critical Illness</th>
+                <th class="text-left py-2 px-2">🦽 Disability</th>
+                <th class="text-left py-2 px-2">🏠 Death / Mortgage</th>
+                <th class="text-right py-2 pl-2">Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${profiles.map(pr => {
+                const escOwner = String(pr.owner).replace(/'/g, "\\'");
+                return `
+                  <tr class="border-b border-slate-800/60 hover:bg-slate-800/30">
+                    <td class="py-2.5 pr-3 font-bold text-slate-100 whitespace-nowrap">👤 ${pr.owner}</td>
+                    <td class="py-2.5 px-2">${cellFor(pr, "hosp")}</td>
+                    <td class="py-2.5 px-2">${cellFor(pr, "ci")}</td>
+                    <td class="py-2.5 px-2">${cellFor(pr, "dis")}</td>
+                    <td class="py-2.5 px-2">${cellFor(pr, "death")}</td>
+                    <td class="py-2.5 pl-2 text-right whitespace-nowrap">
+                      ${pr.hasPolicies
+                        ? `<button onclick="activeInsOwner='${escOwner}';renderApp()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold">Open 2×2 →</button>`
+                        : `<button onclick="activeTab='docs';renderApp()" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold">Onboarding →</button>`}
+                    </td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Mobile Partner Cards -->
+        <div class="md:hidden space-y-2.5">
+          ${profiles.map(pr => {
+            const escOwner = String(pr.owner).replace(/'/g, "\\'");
+            return `
+              <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3 space-y-2 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-bold text-slate-100">👤 ${pr.owner}</span>
+                  ${pr.hasPolicies
+                    ? `<button onclick="activeInsOwner='${escOwner}';renderApp()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-sky-300 font-semibold">Open 2×2 →</button>`
+                    : `<button onclick="activeTab='docs';renderApp()" class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 font-semibold">Onboarding →</button>`}
+                </div>
+                <div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/70">
+                  <div><div class="text-[11px] text-slate-400">🏥 Hospital</div>${cellFor(pr, "hosp")}</div>
+                  <div><div class="text-[11px] text-slate-400">🎗️ Critical Illness</div>${cellFor(pr, "ci")}</div>
+                  <div><div class="text-[11px] text-slate-400">🦽 Disability</div>${cellFor(pr, "dis")}</div>
+                  <div><div class="text-[11px] text-slate-400">🏠 Death / Mortgage</div>${cellFor(pr, "death")}</div>
+                </div>
+              </div>`;
+          }).join("")}
+        </div>
       </div>
 
       <!-- 2. Shared Mortgage Stress-Test & Spousal Synergies -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
         ${mortgageMeta ? `
         <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
           <div class="flex items-start justify-between gap-2">
@@ -1528,7 +1650,7 @@ function renderInsuranceTab(wb) {
               <div class="text-xs text-slate-400 uppercase font-semibold">Shared Liability Check</div>
               <h3 class="text-base font-bold text-slate-100 mt-0.5">🏠 ${mortgageMeta.title}</h3>
             </div>
-            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300 tabular-nums">${fmt0(mortgageMeta.totalSgd)} Total</span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300 tabular-nums whitespace-nowrap">${fmt0(mortgageMeta.totalSgd)} Total</span>
           </div>
           <div class="text-xs font-medium text-slate-300">${mortgageMeta.verdict}</div>
           <div class="space-y-1.5 text-xs">
@@ -1540,7 +1662,7 @@ function renderInsuranceTab(wb) {
                   <span class="text-slate-300 font-medium">${coOwner} Share (${fmt0(mortgageMeta.shareSgd)})</span>
                   ${pr.hasPolicies
                     ? `<span class="font-semibold ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${diff >= 0 ? `✅ ${fmt0(pr.portDeath)} portable (+${fmt0(diff)})` : `⚠️ ${fmt0(pr.portDeath)} portable (${fmt0(diff)})`}</span>`
-                    : `<span class="text-amber-300 font-medium">CPF HPS Active (Verify Term in Feb)</span>`}
+                    : `<span class="text-amber-300 font-medium">CPF HPS Active (Verify Term)</span>`}
                 </div>`;
             }).join("")}
           </div>
@@ -1556,10 +1678,8 @@ function renderInsuranceTab(wb) {
           <div class="space-y-2.5 text-xs">
             ${synergyItems.map(syn => `
               <div class="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-bold text-slate-100">${syn.title}</span>
-                  <span class="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 font-semibold text-[11px]">${syn.verdict}</span>
-                </div>
+                <div class="font-bold text-slate-100">${syn.title}</div>
+                <div class="text-[11px] font-semibold text-violet-300">${syn.verdict}</div>
                 <p class="text-slate-400 leading-relaxed">${syn.note}</p>
               </div>
             `).join("")}
@@ -1581,44 +1701,117 @@ function renderInsuranceTab(wb) {
     .filter(p => /^\d{4}-\d{2}-\d{2}$/.test(p.renewal))
     .sort((a, b) => a.renewal.localeCompare(b.renewal));
   const nextRen = upcomingRenewals[0] || null;
-  const contacts = Array.from(new Set(verPolicies.map(p => `${p.insurer}: ${p.contact}`).filter(s => !s.endsWith(": "))));
   const activeReview = resolvedOwner === "ALL"
     ? (allMeta.find(m => m.kind === "review") || null)
     : (reviewByOwner[resolvedOwner] || null);
 
+  const sortedLedger = ledgerPolicies.slice().sort((a, b) =>
+    (a.verified === b.verified ? String(a.renewal).localeCompare(String(b.renewal)) : (a.verified ? -1 : 1))
+  );
+
+  const layerClsFor = layer => layer === "Personal"
+    ? "bg-sky-500/15 text-sky-300"
+    : layer === "Company"
+      ? "bg-amber-500/15 text-amber-300"
+      : layer === "Household"
+        ? "bg-emerald-500/15 text-emerald-300"
+        : "bg-violet-500/15 text-violet-300";
+
+  // B1 + B2: Owner-scoped Emergency Claim Playbook + Deduplicated Clickable Contacts + Copy Text
+  const ownerPolsForPlaybook = resolvedOwner === "ALL"
+    ? verPolicies
+    : verPolicies.filter(p => p.owner === resolvedOwner);
+  const dedupContacts = buildDeduplicatedContacts(verPolicies);
+  const hasWorkMed = ownerPolsForPlaybook.some(p => p.layer === "Company" && p.hosp);
+  const ciInsurers = Array.from(new Set(ownerPolsForPlaybook.filter(p => p.eci > 0 || p.lci > 0 || p.dis > 0 || p.ltc > 0 || p.death > 0).map(p => p.insurer)));
+
+  LAST_PLAYBOOK_TEXT = [
+    `EMERGENCY CLAIM SUMMARY (${resolvedOwner === "ALL" ? "Household" : resolvedOwner})`,
+    `1) Hospital: ${hasWorkMed ? "Claim Employer Group Medical first (preserves personal no-claim discount). If using personal Shield, request Panel Pre-Auth / Letter of Guarantee." : "Request Panel Pre-Auth / Letter of Guarantee on personal Hospital Shield before admission."}`,
+    `2) Critical Illness / Disability / Death: Notify ${ciInsurers.length ? ciInsurers.join(", ") : "insurers"} + Employer HR (if employed) + CPF Board.`,
+    ``,
+    `24/7 HOTLINES:`,
+    ...dedupContacts.map(c => `- ${c.contactPlain} (${c.policiesLabel})`),
+    ``,
+    `ACTIVE POLICIES:`,
+    ...verPolicies.map(p => `- ${p.name} (${p.insurer} #${p.policyNo})`)
+  ].join("\n");
+
+  const playbookHtml = ownerPolsForPlaybook.length === 0 && resolvedOwner !== "ALL"
+    ? `<div class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs text-slate-400">
+         <strong class="text-slate-200">🚨 Emergency Claim Playbook — ${resolvedOwner}:</strong> No verified policies uploaded yet. Once policy schedules are added in <button onclick="activeTab='docs';renderApp()" class="text-sky-400 underline font-semibold">Missing Docs</button>, personalized claim steps and hotlines will appear here.
+       </div>`
+    : `<div class="bg-slate-900 border border-rose-500/30 rounded-xl p-4 space-y-3">
+         <div class="flex items-center justify-between flex-wrap gap-2">
+           <div>
+             <h2 class="text-sm font-bold text-rose-300">🚨 Emergency Claim Playbook${resolvedOwner !== "ALL" ? ` — ${resolvedOwner}` : ""}</h2>
+             <p class="text-xs text-slate-400">Step-by-step claim order for all 4 scenarios + tap-to-call hotlines</p>
+           </div>
+           <button onclick="copyInsPlaybook(this)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition">📋 Copy Partner Summary</button>
+         </div>
+
+         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+           <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+             <div class="flex items-center justify-between gap-2">
+               <span class="font-bold text-emerald-400">🏥 Hospital &amp; Surgery</span>
+               ${insPortableOnly && hasWorkMed ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300">Step 1: Employed only</span>` : ""}
+             </div>
+             ${hasWorkMed ? `<p class="text-slate-300 leading-relaxed ${insPortableOnly ? 'opacity-60' : ''}"><strong>1. Employer Medical first${insPortableOnly ? ' (skip if between jobs)' : ''}:</strong> Claim work medical before personal Shield to protect your 20% no-claim discount.</p>` : ""}
+             <p class="text-slate-300 leading-relaxed"><strong>${hasWorkMed ? '2.' : '1.'} Personal Shield Pre-Auth:</strong> Request a <strong>Letter of Guarantee / Pre-Authorization</strong> via panel specialists or restructured A-Ward so co-pay stays capped at 5% (max S$3,000/yr).</p>
+           </div>
+
+           <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+             <div class="font-bold text-sky-400">🎗️ Critical Illness • 🦽 Disability • 🏠 Death</div>
+             <p class="text-slate-300 leading-relaxed"><strong>Critical Illness / Disability:</strong> Obtain specialist diagnosis report and file directly with <strong>${ciInsurers.length ? ciInsurers.join(" / ") : "your insurer"}</strong>${!insPortableOnly && hasWorkMed ? " + Employer HR (Group Disability)" : ""}.</p>
+             <p class="text-slate-300 leading-relaxed"><strong>Death / TPD:</strong> Notify personal Term/Whole Life insurer, <strong>CPF Board</strong> (DPS &amp; CPF Nomination), and Employer HR (Group Life / Survivor Income Benefit).</p>
+           </div>
+         </div>
+
+         <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-2 text-xs">
+           <div class="font-bold text-amber-300">24/7 Hotlines &amp; Servicing Contacts (Tap to Call / Email)</div>
+           <div class="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5 text-slate-300">
+             ${dedupContacts.map(c => `<div>• ${c.contactHtml} <span class="text-slate-500">(${c.policiesLabel})</span></div>`).join("")}
+           </div>
+         </div>
+       </div>`;
+
   return `
-    <!-- Slim Top Coverage Control Bar (Zero Cost Clutter) -->
-    <div class="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 space-y-2">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2.5">
+    <!-- Slim Top Coverage Control Bar + Always-Visible Urgency Banner (A3 & A4) -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-sm font-bold text-slate-100">
             ${resolvedOwner === "ALL" ? "Couple &amp; Shared Risk Overview" : `Scenario Protection — ${resolvedOwner}`}
           </h2>
           ${activeReview ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300">${activeReview.title}</span>` : ""}
-          <span class="hidden sm:inline-flex items-center gap-3 text-[11px] text-slate-400 pl-1">
-            <span><span class="text-emerald-400">●</span> Portable (Personal/CPF)</span>
-            <span class="${insPortableOnly ? 'opacity-40 line-through' : ''}"><span class="text-sky-400">●</span> Employer (Non-Portable)</span>
-          </span>
         </div>
 
         <div class="inline-flex bg-slate-950 border border-slate-800 rounded-lg p-0.5 gap-0.5 text-xs">
-          <button onclick="insPortableOnly=false;renderApp()" class="px-3 py-1 rounded-md font-semibold transition ${!insPortableOnly ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'}">💼 Active Today (w/ Work)</button>
-          <button onclick="insPortableOnly=true;renderApp()" class="px-3 py-1 rounded-md font-semibold transition ${insPortableOnly ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-slate-200'}">🛡️ If Left Job (Portable Only)</button>
+          <button onclick="insPortableOnly=false;renderApp()" class="px-2.5 sm:px-3 py-1 rounded-md font-semibold transition whitespace-nowrap ${!insPortableOnly ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'}">💼 Active Today</button>
+          <button onclick="insPortableOnly=true;renderApp()" class="px-2.5 sm:px-3 py-1 rounded-md font-semibold transition whitespace-nowrap ${insPortableOnly ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-slate-200'}">🛡️ If Left Job</button>
         </div>
       </div>
 
-      ${activeReview && activeReview.note ? `
-      <details class="text-xs text-slate-400 pt-1 border-t border-slate-800/70">
-        <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Key Milestones &amp; Review Notes ▾</summary>
-        <div class="pt-1.5 text-slate-300">${activeReview.note}</div>
-      </details>` : ""}
+      <!-- Color Legend (Visible on both Desktop & Mobile) -->
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+        <span><span class="text-emerald-400">●</span> Portable (Personal / CPF)</span>
+        <span class="${insPortableOnly ? 'opacity-40 line-through' : ''}"><span class="text-sky-400">●</span> Employer (Non-Portable)</span>
+      </div>
+
+      ${(activeReview && activeReview.note) || nextRen ? `
+      <div class="rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="text-amber-100 leading-relaxed">
+          ${activeReview && activeReview.note ? `<strong class="text-amber-300">📌 Next Actions:</strong> ${activeReview.note}` : ""}
+        </div>
+        ${nextRen ? `<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold whitespace-nowrap tabular-nums">Next Renewal: ${nextRen.renewal} (${nextRen.name.split("(")[0].trim()})</span>` : ""}
+      </div>` : ""}
     </div>
 
     <!-- Main Coverage Content (Individual 2x2 Scenarios vs. Couple Overview) -->
     ${resolvedOwner === "ALL" ? renderCoupleOverview() : renderIndividualScenarios(resolvedOwner)}
 
-    <!-- Full Policy Ledger & Annual Renewal Calendar (Costs & Renewals Anchored Here) -->
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto space-y-3">
+    <!-- Full Policy Ledger & Annual Renewal Calendar (A1 Desktop 4-Col Table + A2 Mobile Stacked Cards) -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-sm font-bold text-slate-100">Full Policy Ledger &amp; Annual Renewal Calendar</h2>
@@ -1628,76 +1821,88 @@ function renderInsuranceTab(wb) {
           <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">Net Cash: <strong class="text-emerald-400">${fmt0(netCashYr / 12)}/mo</strong> <span class="text-slate-400">(${fmt0(netCashYr)}/yr)</span></span>
           <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">Gross: <strong>${fmt0(grossCashYr)}/yr</strong></span>
           <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">MediSave: <strong class="text-sky-300">${fmt0(medisaveYr)}/yr</strong></span>
-          ${nextRen ? `<span class="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300">Next: <strong>${nextRen.renewal}</strong> (${nextRen.name.split("(")[0].trim()})</span>` : ""}
         </div>
       </div>
 
-      <table class="w-full text-xs border-collapse">
-        <thead>
-          <tr class="border-b border-slate-800 text-slate-400 uppercase">
-            <th class="text-left py-2 pr-2">Policy &amp; No.</th>
-            <th class="text-left py-2 px-2">Layer</th>
-            <th class="text-left py-2 px-2">Benefits &amp; Notes</th>
-            <th class="text-right py-2 px-2">Gross Cash</th>
-            <th class="text-right py-2 px-2">Net Cash</th>
-            <th class="text-right py-2 px-2">MediSave</th>
-            <th class="text-left py-2 px-2">Expiry</th>
-            <th class="text-left py-2 pl-2">Next Renewal</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${ledgerPolicies.slice().sort((a, b) => (a.verified === b.verified ? String(a.renewal).localeCompare(String(b.renewal)) : (a.verified ? -1 : 1))).map(p => {
-            const layerCls = p.layer === "Personal"
-              ? "bg-sky-500/15 text-sky-300"
-              : p.layer === "Company"
-                ? "bg-amber-500/15 text-amber-300"
-                : p.layer === "Household"
-                  ? "bg-emerald-500/15 text-emerald-300"
-                  : "bg-violet-500/15 text-violet-300";
-            return `
-            <tr class="border-b border-slate-800/60 ${p.verified ? '' : 'opacity-75'}">
-              <td class="py-2.5 pr-2 whitespace-nowrap">
+      <!-- A1: Compact Desktop Table (Fits max-w-6xl with zero horizontal scroll) -->
+      <div class="hidden md:block">
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase">
+              <th class="text-left py-2 pr-3 w-[24%]">Policy &amp; Layer</th>
+              <th class="text-left py-2 px-2">Key Coverage</th>
+              <th class="text-right py-2 px-2 w-[15%]">Annual Cost</th>
+              <th class="text-left py-2 pl-3 w-[19%]">Renewal &amp; Expiry</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sortedLedger.map(p => {
+              const expLines = formatExpiryLines(p.expiry);
+              return `
+              <tr class="border-b border-slate-800/60 align-top ${p.verified ? '' : 'opacity-75'}">
+                <td class="py-2.5 pr-3">
+                  <div class="font-semibold text-slate-100">${p.name}</div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">${p.insurer} • ${p.policyNo} (${p.owner})</div>
+                  <span class="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${layerClsFor(p.layer)}">${p.layer}</span>
+                </td>
+                <td class="py-2.5 px-2 text-slate-300 leading-relaxed">${p.coverage}</td>
+                <td class="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">
+                  ${p.verified && p.netCashPrem > 0
+                    ? `<div class="font-semibold ${p.cashBonus > 0 ? 'text-emerald-400' : 'text-slate-100'}">${fmt(p.netCashPrem)}</div>
+                       <div class="text-[11px] text-slate-400">${p.cashBonus > 0 ? `Gross ${fmt0(p.cashPrem)}` : "Cash"}</div>`
+                    : ""}
+                  ${p.verified && p.medisavePrem > 0
+                    ? `<div class="font-semibold text-sky-300">${fmt(p.medisavePrem)}</div>
+                       <div class="text-[11px] text-slate-400">MediSave</div>`
+                    : ""}
+                  ${p.verified && p.netCashPrem === 0 && p.medisavePrem === 0 ? `<div class="text-slate-400">S$0</div><div class="text-[11px] text-slate-500">${p.funding}</div>` : ""}
+                  ${!p.verified ? `<div class="text-slate-500">—</div>` : ""}
+                </td>
+                <td class="py-2.5 pl-3 tabular-nums">
+                  <div class="font-semibold ${p.verified ? 'text-amber-300' : 'text-slate-500'} whitespace-nowrap">${p.verified ? p.renewal : 'Pending Doc'}</div>
+                  <div class="text-[11px] text-slate-400 mt-0.5 space-y-0.5">
+                    ${expLines.map(l => `<div>${l}</div>`).join("")}
+                  </div>
+                </td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- A2: Mobile Stacked Policy Cards (< 768px) -->
+      <div class="md:hidden space-y-2.5">
+        ${sortedLedger.map(p => {
+          const expLines = formatExpiryLines(p.expiry);
+          const costPill = !p.verified
+            ? `<span class="text-slate-500">Pending Doc</span>`
+            : p.netCashPrem > 0
+              ? `<span class="font-semibold ${p.cashBonus > 0 ? 'text-emerald-400' : 'text-slate-100'}">${fmt(p.netCashPrem)}/yr cash</span>`
+              : p.medisavePrem > 0
+                ? `<span class="font-semibold text-sky-300">${fmt(p.medisavePrem)}/yr MediSave</span>`
+                : `<span class="text-slate-400">S$0 (${p.funding})</span>`;
+          return `
+          <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3 space-y-2 text-xs ${p.verified ? '' : 'opacity-75'}">
+            <div class="flex items-start justify-between gap-2">
+              <div>
                 <div class="font-semibold text-slate-100">${p.name}</div>
                 <div class="text-[11px] text-slate-400">${p.insurer} • ${p.policyNo} (${p.owner})</div>
-              </td>
-              <td class="py-2.5 px-2 whitespace-nowrap">
-                <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${layerCls}">${p.layer}</span>
-              </td>
-              <td class="py-2.5 px-2 text-slate-300 min-w-[240px]">${p.coverage}</td>
-              <td class="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">${p.verified && p.cashPrem > 0 ? fmt(p.cashPrem) : "—"}</td>
-              <td class="py-2.5 px-2 text-right font-semibold tabular-nums whitespace-nowrap ${p.cashBonus > 0 ? 'text-emerald-400' : ''}">${p.verified && p.netCashPrem > 0 ? fmt(p.netCashPrem) : "—"}</td>
-              <td class="py-2.5 px-2 text-right text-sky-300 tabular-nums whitespace-nowrap">${p.verified && p.medisavePrem > 0 ? fmt(p.medisavePrem) : "—"}</td>
-              <td class="py-2.5 px-2 text-slate-400 whitespace-nowrap">${p.expiry}</td>
-              <td class="py-2.5 pl-2 font-semibold ${p.verified ? 'text-amber-300' : 'text-slate-500'} tabular-nums whitespace-nowrap">${p.verified ? p.renewal : 'Pending Doc'}</td>
-            </tr>`;
-          }).join("")}
-        </tbody>
-      </table>
+              </div>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${layerClsFor(p.layer)}">${p.layer}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 tabular-nums pt-1 border-t border-slate-800/70">
+              ${costPill}
+              <span class="font-semibold ${p.verified ? 'text-amber-300' : 'text-slate-500'}">Renews: ${p.verified ? p.renewal : 'Pending'}</span>
+            </div>
+            <div class="text-[11px] text-slate-400">Expiry: ${expLines.join(" • ")}</div>
+            <p class="text-[11px] text-slate-300 leading-relaxed">${p.coverage}</p>
+          </div>`;
+        }).join("")}
+      </div>
     </div>
 
-    <!-- Emergency Claim Playbook & Contacts -->
-    <div class="bg-slate-900 border border-rose-500/30 rounded-xl p-4 space-y-3">
-      <div class="flex items-center justify-between flex-wrap gap-2">
-        <h2 class="text-sm font-bold text-rose-300">🚨 Emergency Claim Playbook &amp; Servicing Contacts (Shareable w/ Partner)</h2>
-        <span class="text-xs text-slate-400">Follow this order to protect no-claim discounts &amp; cap out-of-pocket bills</span>
-      </div>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-        <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-          <div class="font-bold text-emerald-400">Step 1: Claim Employer Medical First!</div>
-          <p class="text-slate-300 leading-relaxed">For any hospital, day-surgery, or specialist bill, claim <strong>Employer Group Medical</strong> first before touching personal Shield/Rider. Preserves your <strong>20% no-claim discount</strong> (avoiding claims loading) on your personal rider.</p>
-        </div>
-        <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-          <div class="font-bold text-sky-400">Step 2: Restructured A-Ward / Panel Pre-Auth</div>
-          <p class="text-slate-300 leading-relaxed">If claiming personal Shield, request a <strong>Letter of Guarantee / Pre-Authorization</strong> via panel specialists or restructured A-Ward before admission so co-pay stays strictly capped at <strong>5% (max S$3,000/yr)</strong>.</p>
-        </div>
-        <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-          <div class="font-bold text-amber-300">Step 3: 24/7 Hotlines &amp; Servicing Contacts</div>
-          <ul class="space-y-1 text-slate-300">
-            ${contacts.map(c => `<li>• ${c}</li>`).join("")}
-          </ul>
-        </div>
-      </div>
-    </div>`;
+    <!-- Emergency Claim Playbook & Contacts (B1 + B2) -->
+    ${playbookHtml}`;
 }
 
 /* TAB 6: Unified Missing Statements & Annual Refresh Playbook */
