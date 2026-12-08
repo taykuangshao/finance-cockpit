@@ -95,7 +95,9 @@ const LS_CACHE  = "fc_cached_payload_v1";
 
 let PAYLOAD = null;
 let selectedScope = "personal"; // "personal" | "household"
-let activeTab = "exp";          // "exp" | "guide" | "nw" | "ins" | "cards" | "docs"
+let activeTab = "exp";          // "exp" | "cards" | "nw" | "ins" | "docs"
+let activeCardView = "tap";     // "tap" | "lab"
+let cardPortfolioFilter = "ALL";// "ALL" | "ACTION" | "CORE" | "BENCH"
 let activePeriod = "ALL";       // "ALL" | "YYYY" | "YYYY-MM"
 let activePool = "ALL";         // "ALL" | "Joint" | owner pool
 let activeInsOwner = "AUTO";    // "AUTO" | "ALL" (Couple) | individual owner
@@ -106,16 +108,19 @@ const fmt0 = v => `${Number(v || 0) < 0 ? "-" : ""}S$${Math.abs(Number(v || 0)).
 
 function badge(text) {
   const s = String(text || "");
+  if (s.includes("CUT") || s.includes("Cancel") || s.includes("Over") || s.includes("Cut") || s.includes("Waive") || s.includes("WAIVE") || s.includes("FULL")) {
+    return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 whitespace-nowrap">${s}</span>`;
+  }
   if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core")) {
-    return `<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400">${s}</span>`;
+    return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">${s}</span>`;
   }
-  if (s.includes("CUT") || s.includes("Cancel") || s.includes("Over") || s.includes("Cut") || s.includes("Waive") || s.includes("FULL")) {
-    return `<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-400">${s}</span>`;
+  if (s.includes("Tactical") || s.includes("Max Value") || s.includes("Balanced") || s.includes("Joint")) {
+    return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 whitespace-nowrap">${s}</span>`;
   }
-  if (s === "Idle") {
-    return `<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-400">${s}</span>`;
+  if (s === "Idle" || s.includes("BENCH") || s.includes("Bench")) {
+    return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 whitespace-nowrap">${s}</span>`;
   }
-  return `<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-400">${s}</span>`;
+  return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 whitespace-nowrap">${s}</span>`;
 }
 
 /* 1. Magic Hash Pairing (#bridge=...&token=...) */
@@ -288,10 +293,9 @@ function renderHeaderControls(wb) {
 
   const tabs = [
     { id: "exp",   label: "🏠 Expenses" },
-    { id: "guide", label: "📱 Pocket Guide" },
+    { id: "cards", label: "💳 Cards" },
     { id: "nw",    label: "📊 Net Worth" },
     { id: "ins",   label: "🛡️ Insurance" },
-    { id: "cards", label: "💳 Card Lab" },
     { id: "docs",  label: `📋 Missing Docs${totalMissingDocs > 0 ? ` (${totalMissingDocs})` : ""}` }
   ];
   const tabsEl = document.getElementById("mainTabs");
@@ -509,123 +513,7 @@ function filterTxTable() {
   });
 }
 
-/* TAB 2: Pocket Card Guide ("Which Card Should I Tap?" with Live Monthly Cap Gauges) */
-function renderPocketGuideTab(wb) {
-  const months = activeMonths(wb);
-  const latestMonth = months.length ? months[months.length - 1] : "Current Month";
-  const cSpend = {};
-  (wb.transactions || []).forEach(t => {
-    if (t.costType !== "Excluded" && t.channel === "Credit Card" && t.month === latestMonth) {
-      cSpend[t.source] = (cSpend[t.source] || 0) + Number(t.amount || 0);
-    }
-  });
-  if (!Object.keys(cSpend).length) {
-    const act = (wb.monthly || []).filter(m => m.net > 0);
-    const fb = act.length ? act[act.length - 1] : null;
-    if (fb && fb.cards) Object.assign(cSpend, fb.cards);
-  }
-  const latest = { month: latestMonth, cards: cSpend };
-
-  const last4Map = Object.fromEntries(
-    (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__")).map(r => [r.shortName, r.last4 || ""])
-  );
-  const guide = [
-    {
-      icon: "🍽️",
-      scenario: "Restaurants, Cafes, Dining & Flights/Hotels",
-      card: "UOB Lady's",
-      last4: last4Map["UOB Lady's"] || "",
-      rate: "4 mpd",
-      cap: 1500,
-      fallback: "Citi Rewards (Online) or UOB Prvi Miles",
-      tip: "S$750 cap on Dining + S$750 cap on Travel (S$0 min spend)."
-    },
-    {
-      icon: "📱",
-      scenario: "Apple Pay / Google Pay Contactless (Shops & Quick Bites)",
-      card: "UOB Pref Visa",
-      last4: last4Map["UOB Pref Visa"] || "",
-      rate: "4 mpd",
-      cap: 540,
-      fallback: "Citi Rewards or UOB Prvi Miles",
-      tip: "Tap with phone (not physical card). Do NOT use for SimplyGo MRT/Bus!"
-    },
-    {
-      icon: "🛒",
-      scenario: "Supermarket / Groceries & SimplyGo MRT / Bus",
-      card: "Citi SMRT",
-      last4: last4Map["Citi SMRT"] || "",
-      rate: "5% Cashback",
-      cap: 1000,
-      fallback: "UOB Prvi Miles",
-      tip: "Best card for SimplyGo MRT/Bus, NTUC/Cold Storage & Shopee (needs S$500/mo total)."
-    },
-    {
-      icon: "🛍️",
-      scenario: "Online Shopping, Grab, Tada, Gojek & Subscriptions",
-      card: "Citi Rewards",
-      last4: last4Map["Citi Rewards"] || "",
-      rate: "4 mpd",
-      cap: 1000,
-      fallback: "UOB Prvi Miles",
-      tip: "Great for Shopee, Lazada, Amazon, ride-hailing & online bills (excl. travel)."
-    },
-    {
-      icon: "🏠",
-      scenario: "Big Appliances, Renovation & Uncapped Spend",
-      card: "UOB Prvi Miles",
-      last4: last4Map["UOB Prvi Miles"] || "",
-      rate: "1.4 mpd Uncapped",
-      cap: null,
-      fallback: "UOB Visa Sig if bill is S$1,000–S$1,200",
-      tip: "For a planned S$1,000–S$1,200 contactless bill, pull UOB Visa Sig for 4 mpd!"
-    }
-  ];
-
-  return `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h2 class="text-sm sm:text-base font-bold">Pocket Checkout Guide — "Which Card Do I Tap?"</h2>
-        <p class="text-xs text-slate-400">Live cap status from latest statement month (<strong>${latest.month}</strong>). Green = safe to tap; Red = cap full, use fallback.</p>
-      </div>
-    </div>
-
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-      ${guide.map(g => {
-        const spent = Number(cSpend[g.card] || 0);
-        const rem = g.cap ? g.cap - spent : null;
-        const pct = g.cap ? Math.min(100, (spent / g.cap) * 100) : 35;
-        const full = g.cap && spent >= g.cap * 0.95;
-        const statusText = !g.cap
-          ? "GOOD TO TAP (Uncapped)"
-          : (full ? `CAP FULL — Use ${g.fallback}` : `GOOD TO TAP (${fmt0(rem)} left)`);
-        return `
-          <div class="bg-slate-900 border ${full ? 'border-rose-500/50' : 'border-slate-800'} rounded-xl p-4 space-y-2.5">
-            <div class="flex items-start justify-between gap-2">
-              <div class="flex items-center gap-2.5">
-                <span class="text-2xl">${g.icon}</span>
-                <div>
-                  <div class="text-xs text-slate-400">${g.scenario}</div>
-                  <div class="text-base font-bold text-slate-100">${g.card} <span class="text-slate-400 font-normal text-xs">(${g.last4 ? g.last4 + " • " : ""}${g.rate})</span></div>
-                </div>
-              </div>
-              ${badge(statusText)}
-            </div>
-            ${g.cap ? `
-              <div>
-                <div class="flex justify-between text-xs text-slate-400 mb-1 tabular-nums">
-                  <span>Spent in ${latest.month}: <strong class="text-slate-200">${fmt(spent)}</strong></span>
-                  <span>Cap: ${fmt0(g.cap)}</span>
-                </div>
-                <div class="h-2.5 rounded-full bg-slate-950 overflow-hidden">
-                  <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${full ? '#f43f5e' : '#10b981'}"></div>
-                </div>
-              </div>` : ""}
-            <p class="text-xs text-slate-400">${g.tip}</p>
-          </div>`;
-      }).join("")}
-    </div>`;
-}
+/* (Pocket Guide merged into unified renderCardsTab below) */
 
 /* TAB 3: Deep-Dive Net Worth, Live Holdings & Debt */
 let nwLiqFilter = "ALL";
@@ -887,149 +775,479 @@ function renderNetWorthTab(wb) {
     </div>` : ""}`;
 }
 
-/* TAB 4: Deep-Dive Credit Card Optimizer Lab + Real Points, Miles & Cashback Wallet */
-function renderCardsLabTab(wb) {
-  const totalsByCard = {};
-  let totalCC = 0, totalRew = 0;
-  (wb.monthly || []).forEach(m => {
-    totalCC += m.ccSpend;
-    totalRew += m.rewards;
-    Object.entries(m.cards || {}).forEach(([c, v]) => {
-      totalsByCard[c] = (totalsByCard[c] || 0) + v;
+/* TAB 2: Unified Credit Cards Hub (📱 Tap Guide | 🧪 Card Lab) */
+function isAnnualFeePosting_(t) {
+  const d = String((t && t.desc) || "").toLowerCase();
+  const s = String((t && t.subHabit) || "").toLowerCase();
+  return d.includes("annual membership fee") || d.includes("annual fee - basic") || d.includes("gst on annual") || d.includes("gst charges sr") || s.includes("annual fee");
+}
+
+function parseFlexDate_(str) {
+  const s = String(str || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(s + "T00:00:00");
+  const dm = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dm) return new Date(`${dm[3]}-${dm[2].padStart(2, "0")}-${dm[1].padStart(2, "0")}T00:00:00`);
+  return null;
+}
+
+function daysUntil_(dateObj) {
+  if (!dateObj || isNaN(dateObj.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((dateObj.getTime() - today.getTime()) / 86400000);
+}
+
+function renderCardsTab(wb) {
+  const months = activeMonths(wb);
+  const latestMonth = months.length ? months[months.length - 1] : "Current Month";
+  const allTx = (wb.transactions || []).filter(t => t.costType !== "Excluded");
+  const ccTx = allTx.filter(t => t.channel === "Credit Card");
+
+  // Compute fee-excluded YTD spend & latest-month spend per card
+  const ytdByCard = {};
+  const latestByCard = {};
+  const ladysSub = { dining: 0, travel: 0 };
+  let totalCC = 0, totalRew = 0, billedFeeTotal = 0;
+
+  ccTx.forEach(t => {
+    const amt = Number(t.amount || 0);
+    if (isAnnualFeePosting_(t)) {
+      billedFeeTotal += amt;
+      return;
+    }
+    totalCC += amt;
+    totalRew += Number(t.rewards || 0);
+    ytdByCard[t.source] = (ytdByCard[t.source] || 0) + amt;
+    if (t.month === latestMonth) {
+      latestByCard[t.source] = (latestByCard[t.source] || 0) + amt;
+      if (t.source === "UOB Lady's") {
+        const cat = String(t.category || "");
+        if (cat.includes("Travel")) ladysSub.travel += amt;
+        else ladysSub.dining += amt;
+      }
+    }
+  });
+
+  // Fallback to monthly summary if transactions are empty
+  if (!ccTx.length) {
+    (wb.monthly || []).forEach(m => {
+      totalCC += Number(m.ccSpend || 0);
+      totalRew += Number(m.rewards || 0);
+      Object.entries(m.cards || {}).forEach(([c, v]) => {
+        ytdByCard[c] = (ytdByCard[c] || 0) + Number(v || 0);
+      });
     });
+    const act = (wb.monthly || []).filter(m => m.net > 0);
+    const fb = act.length ? act[act.length - 1] : null;
+    if (fb && fb.cards) Object.assign(latestByCard, fb.cards);
+  }
+
+  // Parse card rules & statement rewards (__REWARD__)
+  const rawCards = (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__"));
+  const ruleByName = Object.fromEntries(rawCards.map(r => [r.shortName, r]));
+
+  const rewardRows = (wb.cardRules || []).filter(r => r.shortName === "__REWARD__").map(r => {
+    const expDate = parseFlexDate_(r.deadline);
+    const expDays = daysUntil_(expDate);
+    return {
+      program: r.fullName,
+      bank: r.bank,
+      unit: r.rewardType,
+      balance: Number(r.minSpend || 0),
+      earned: Number(r.annualFee || 0),
+      kfMiles: Number(r.cap || 0),
+      expiry: r.deadline || "N/A",
+      expDays,
+      month: r.verdict || "",
+      note: r.rule || ""
+    };
   });
 
-  const leakGroups = {};
-  (wb.transactions || []).filter(t => t.note && t.costType !== "Excluded").forEach(t => {
-    const k = `${t.source} | ${t.note}`;
-    if (!leakGroups[k]) leakGroups[k] = { source: t.source, note: t.note, count: 0, total: 0 };
-    leakGroups[k].count += 1;
-    leakGroups[k].total += t.amount;
-  });
-  const leaks = Object.values(leakGroups);
-
-  // Separate real statement reward balances (__REWARD__ rows) from card catalog rules
-  const rewardRows = (wb.cardRules || []).filter(r => r.shortName === "__REWARD__").map(r => ({
-    program: r.fullName,
-    bank: r.bank,
-    unit: r.rewardType,
-    balance: Number(r.minSpend || 0),
-    earned: Number(r.annualFee || 0),
-    kfMiles: Number(r.cap || 0),
-    expiry: r.deadline || "N/A",
-    month: r.verdict || "",
-    note: r.rule || ""
-  }));
-
+  const mileVal = Number(wb.mileVal || 0.0125);
   const totalKfMiles = rewardRows.reduce((s, r) => s + r.kfMiles, 0);
-  const milesValueSgd = totalKfMiles * (wb.mileVal || 0.0135);
+  const milesValueSgd = totalKfMiles * mileVal;
   const totalCashbackSgd = rewardRows.filter(r => r.unit.toLowerCase().includes("cash")).reduce((s, r) => s + r.balance, 0);
 
-  const rows = (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__")).map(r => ({
-    ...r,
-    ytd: totalsByCard[r.shortName] || 0
-  })).sort((a, b) => b.ytd - a.ytd);
+  // Leaks with date + merchant details
+  const leakGroups = {};
+  allTx.filter(t => t.note).forEach(t => {
+    const k = `${t.source} | ${t.note}`;
+    if (!leakGroups[k]) leakGroups[k] = { source: t.source, note: t.note, count: 0, total: 0, samples: [] };
+    leakGroups[k].count += 1;
+    leakGroups[k].total += Number(t.amount || 0);
+    if (leakGroups[k].samples.length < 3) {
+      leakGroups[k].samples.push(`${t.date} ${t.desc} (${fmt(t.amount)})`);
+    }
+  });
+  const leaks = Object.values(leakGroups).sort((a, b) => b.total - a.total);
+
+  // Build portfolio rows & urgent action queue
+  const portfolioRows = rawCards.map(r => {
+    const dObj = parseFlexDate_(r.deadline);
+    const days = daysUntil_(dObj);
+    const vUp = String(r.verdict || "").toUpperCase();
+    const isCut = vUp.includes("CUT") || vUp.includes("WAIVE") || vUp.includes("CANCEL");
+    const isUrgentFee = Number(r.annualFee || 0) > 0 && days !== null && days >= -45 && days <= 45;
+    const group = (isCut || isUrgentFee)
+      ? "ACTION"
+      : (vUp.includes("BENCH") ? "BENCH" : "CORE");
+    return { ...r, ytd: ytdByCard[r.shortName] || 0, feeDays: days, isCut, isUrgentFee, group };
+  }).sort((a, b) => (a.group === "ACTION" ? -1 : 1) - (b.group === "ACTION" ? -1 : 1) || b.ytd - a.ytd);
+
+  const urgentItems = [];
+  rewardRows.forEach(r => {
+    if (r.expDays !== null && r.expDays <= 90 && r.balance > 0) {
+      const val = r.kfMiles > 0 ? `${r.kfMiles.toLocaleString("en-SG")} mi (~${fmt0(r.kfMiles * mileVal)})` : fmt(r.balance);
+      urgentItems.push({
+        tone: r.expDays <= 30 ? "rose" : "amber",
+        tag: r.expDays < 0 ? "EXPIRED?" : `Expires in ${r.expDays}d`,
+        title: `${r.program} — ${val}`,
+        detail: `Deadline ${r.expiry}. Check bank app for expiring tranche & convert/redeem.`
+      });
+    }
+  });
+  portfolioRows.forEach(c => {
+    if (c.isCut || c.isUrgentFee) {
+      const dlTag = c.feeDays !== null
+        ? (c.feeDays < 0 ? `Overdue ${Math.abs(c.feeDays)}d` : `Due in ${c.feeDays}d`)
+        : c.verdict;
+      urgentItems.push({
+        tone: c.isCut || (c.feeDays !== null && c.feeDays <= 14) ? "rose" : "amber",
+        tag: dlTag,
+        title: `${c.shortName}${c.last4 ? ` (${c.last4})` : ""} — ${fmt(c.annualFee)} fee`,
+        detail: c.rule
+      });
+    }
+  });
+
+  const totalAnnualFeeExposure = portfolioRows.reduce((s, c) => s + Number(c.annualFee || 0), 0);
+  const labBadgeCount = urgentItems.length;
+
+  // Toggle bar (sticky top of Cards tab)
+  const toggleBar = `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-1.5 flex items-center justify-between gap-2">
+      <div class="grid grid-cols-2 gap-1 w-full sm:w-auto sm:inline-flex">
+        <button onclick="activeCardView='tap';renderApp()" class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 ${activeCardView==='tap' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'}">
+          <span>📱 Tap Guide</span>
+        </button>
+        <button onclick="activeCardView='lab';renderApp()" class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 ${activeCardView==='lab' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'}">
+          <span>🧪 Card Lab</span>
+          ${labBadgeCount > 0 ? `<span class="px-1.5 py-0.2 rounded-full text-[10px] font-bold ${activeCardView==='lab' ? 'bg-rose-500 text-white' : 'bg-rose-500/20 text-rose-400'}">${labBadgeCount}</span>` : ""}
+        </button>
+      </div>
+      <span class="hidden sm:inline text-xs text-slate-400 pr-2 tabular-nums">Latest stmt: <strong class="text-slate-200">${latestMonth}</strong> • Miles @ <strong class="text-slate-200">${(mileVal*100).toFixed(2)}¢</strong></span>
+    </div>`;
+
+  /* VIEW A: 📱 TAP GUIDE (3-second mobile cashier scan, data-driven) */
+  if (activeCardView === "tap") {
+    const capOf = (name, fb) => (ruleByName[name] && ruleByName[name].cap) ? Number(ruleByName[name].cap) : fb;
+    const last4Of = name => (ruleByName[name] && ruleByName[name].last4) ? ruleByName[name].last4 : "";
+    const rateOf = (name, fb) => (ruleByName[name] && ruleByName[name].bonusRate) ? ruleByName[name].bonusRate : fb;
+
+    const tapItems = [
+      {
+        icon: "🍽️", label: "Dining & Flights/Hotels", card: "UOB Lady's",
+        rate: rateOf("UOB Lady's", "4.0 mpd"), fallback: "HSBC Rev / Maybank XL",
+        subBars: [
+          { name: "Dining", spent: ladysSub.dining, cap: 750 },
+          { name: "Travel", spent: ladysSub.travel, cap: 750 }
+        ],
+        tip: "Strict S$750/mo per category (Dining + Travel). S$0 min spend."
+      },
+      {
+        icon: "📱", label: "Apple / Google Pay & Online", card: "UOB Pref Visa",
+        rate: rateOf("UOB Pref Visa", "4.0 mpd"), cap: capOf("UOB Pref Visa", 1110),
+        fallback: "HSBC Rev / Prvi Miles",
+        tip: "S$600 contactless + S$600 online (max S$1,110/mo). Avoid <S$5 SimplyGo (S$5 rounding)."
+      },
+      {
+        icon: "🛒", label: "SimplyGo, Groceries & Online", card: "Citi SMRT",
+        rate: rateOf("Citi SMRT", "5.0%"), cap: capOf("Citi SMRT", 1000),
+        minSpend: 500, fallback: "Maybank XL / UOB Pref",
+        tip: "Best for SimplyGo MRT/Bus (S$1 rounding), supermarkets & Grab rides (min S$500/mo, S$12k/yr)."
+      },
+      {
+        icon: "💳", label: "High-Cap Dining, Shop & Travel", card: "Maybank XL CB",
+        rate: rateOf("Maybank XL CB", "5.0%"), cap: capOf("Maybank XL CB", 1600),
+        minSpend: 500, fallback: "HSBC Rev / Prvi Miles",
+        tip: "High S$1,600/mo cap at 5% cashback (min S$500/cal mo; supp card spend counts)."
+      },
+      {
+        icon: "🛍️", label: "Online, Grab, Tada & Amaze", card: "Citi Rewards",
+        rate: rateOf("Citi Rewards", "4.0 mpd"), cap: capOf("Citi Rewards", 1000),
+        fallback: "HSBC Rev / Prvi Miles",
+        tip: "S$1,000/mo online & Amaze (excl. Travel/SimplyGo). S$1 rounding."
+      },
+      {
+        icon: "⚡", label: "Contactless / Online / Direct Travel", card: "HSBC Rev",
+        rate: rateOf("HSBC Rev", "4.0 mpd"), cap: capOf("HSBC Rev", 1000),
+        fallback: "UOB Prvi Miles",
+        tip: "Upgraded Apr 2026: permanent 4 mpd contactless/online/direct travel (excl. OTAs), S$0 fee."
+      },
+      {
+        icon: "🎯", label: "One-Off Bench (S$1k–1.2k / FCY)", card: "UOB Visa Sig",
+        rate: rateOf("UOB Visa Sig", "4.0 mpd"), cap: capOf("UOB Visa Sig", 1200),
+        minSpend: 1000, fallback: "UOB Prvi Miles",
+        tip: "Pull off bench only for planned S$1,000–S$1,200 contactless (reno) or overseas FCY spend."
+      },
+      {
+        icon: "🏠", label: "Big-Ticket Overflow & Uncapped", card: "UOB Prvi Miles",
+        rate: rateOf("UOB Prvi Miles", "1.4 mpd"), cap: null,
+        fallback: "MariBank (overseas FX)",
+        tip: "Uncapped 1.4 mpd local (1.75% @ 1.25¢) for renovation/appliance overflow past 4 mpd caps."
+      }
+    ].filter(g => !rawCards.length || ruleByName[g.card]);
+
+    const renderBar = (spent, cap, label) => {
+      const rem = cap - spent;
+      const pct = Math.min(100, (spent / cap) * 100);
+      const full = spent >= cap * 0.95;
+      return `
+        <div>
+          <div class="flex justify-between text-[11px] text-slate-400 mb-0.5 tabular-nums">
+            <span>${label ? label + ": " : ""}<strong class="text-slate-200">${fmt0(spent)}</strong> / ${fmt0(cap)}</span>
+            <span class="${full ? 'text-rose-400 font-semibold' : 'text-emerald-400 font-semibold'}">${full ? 'FULL' : fmt0(rem) + ' left'}</span>
+          </div>
+          <div class="h-1.5 rounded-full bg-slate-950 overflow-hidden">
+            <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${full ? '#f43f5e' : '#10b981'}"></div>
+          </div>
+        </div>`;
+    };
+
+    return `
+      ${toggleBar}
+      <div class="flex items-center justify-between px-1 text-[11px] text-slate-400">
+        <span>Closed-statement gauges (<strong>${latestMonth}</strong>) • Tap any card for rules</span>
+        ${urgentItems.length ? `<button onclick="activeCardView='lab';renderApp()" class="text-rose-400 font-semibold hover:underline">${urgentItems.length} urgent alert${urgentItems.length>1?'s':''} →</button>` : ""}
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        ${tapItems.map(g => {
+          const spent = Number(latestByCard[g.card] || 0);
+          const l4 = last4Of(g.card);
+          let full = false;
+          let pillText = "Uncapped ✓";
+          if (g.subBars) {
+            const anyFull = g.subBars.some(sb => sb.spent >= sb.cap * 0.95);
+            const minRem = Math.min(...g.subBars.map(sb => Math.max(0, sb.cap - sb.spent)));
+            full = anyFull;
+            pillText = anyFull ? `FULL → ${g.fallback.split("/")[0].trim()}` : `GOOD (${fmt0(minRem)}+ left)`;
+          } else if (g.cap) {
+            full = spent >= g.cap * 0.95;
+            const rem = Math.max(0, g.cap - spent);
+            pillText = full ? `FULL → ${g.fallback.split("/")[0].trim()}` : `GOOD (${fmt0(rem)} left)`;
+          }
+          return `
+            <div class="bg-slate-900 border ${full ? 'border-rose-500/50' : 'border-slate-800'} rounded-xl p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-lg shrink-0">${g.icon}</span>
+                  <div class="min-w-0">
+                    <div class="text-[11px] text-slate-400 truncate">${g.label}</div>
+                    <div class="text-sm font-bold text-slate-100 truncate">${g.card} <span class="text-slate-400 font-normal text-[11px] whitespace-nowrap">(${l4 ? l4 + " • " : ""}${g.rate})</span></div>
+                  </div>
+                </div>
+                ${badge(pillText)}
+              </div>
+              ${g.subBars
+                ? `<div class="grid grid-cols-2 gap-2">${g.subBars.map(sb => renderBar(sb.spent, sb.cap, sb.name)).join("")}</div>`
+                : (g.cap ? renderBar(spent, g.cap, g.minSpend ? `Min ${fmt0(g.minSpend)}` : "") : "")}
+              <details class="text-[11px] text-slate-400">
+                <summary class="cursor-pointer hover:text-slate-200 select-none">Rule &amp; fallback (${g.fallback})</summary>
+                <p class="mt-1 text-slate-300 leading-relaxed">${g.tip}</p>
+              </details>
+            </div>`;
+        }).join("")}
+      </div>`;
+  }
+
+  /* VIEW B: 🧪 CARD LAB (Action Required + KPIs + Mobile-Ready Wallet & Portfolio) */
+  const filteredPortfolio = portfolioRows.filter(c => cardPortfolioFilter === "ALL" || c.group === cardPortfolioFilter);
+  const counts = {
+    ALL: portfolioRows.length,
+    ACTION: portfolioRows.filter(c => c.group === "ACTION").length,
+    CORE: portfolioRows.filter(c => c.group === "CORE").length,
+    BENCH: portfolioRows.filter(c => c.group === "BENCH").length
+  };
 
   return `
+    ${toggleBar}
+
+    ${urgentItems.length ? `
+    <div class="bg-slate-900 border border-rose-500/40 rounded-xl p-3.5 space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs sm:text-sm font-bold text-rose-300">🚨 Action Required (${urgentItems.length})</h2>
+        <span class="text-[11px] text-slate-400 tabular-nums">Expiries ≤90d &amp; Fee Waivers ±45d</span>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+        ${urgentItems.map(u => `
+          <div class="p-2.5 rounded-lg bg-slate-950 border-l-4 ${u.tone === 'rose' ? 'border-l-rose-500' : 'border-l-amber-400'} text-xs space-y-0.5">
+            <div class="flex items-center justify-between gap-2">
+              <strong class="text-slate-100 truncate">${u.title}</strong>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${u.tone === 'rose' ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300'}">${u.tag}</span>
+            </div>
+            <div class="text-[11px] text-slate-400 leading-snug">${u.detail}</div>
+          </div>`).join("")}
+      </div>
+    </div>` : ""}
+
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
-        <div class="text-xs text-slate-400 uppercase">Statement Miles Pool</div>
-        <div class="text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} mi</div>
-        <div class="text-xs text-slate-400 mt-0.5">≈ ${fmt0(milesValueSgd)} @ ${(wb.mileVal*100).toFixed(2)}¢/mi (UOB+Citi+HSBC)</div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-3.5">
+        <div class="text-[11px] text-slate-400 uppercase">Statement Miles Pool</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} mi</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">≈ ${fmt0(milesValueSgd)} @ ${(mileVal*100).toFixed(2)}¢/mi</div>
       </div>
-      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-4">
-        <div class="text-xs text-slate-400 uppercase">Cashback &amp; Bonus Int.</div>
-        <div class="text-2xl font-bold mt-1 text-emerald-400 tabular-nums">${fmt(totalCashbackSgd)}</div>
-        <div class="text-xs text-slate-400 mt-0.5">SMRT$ + Citi CB + Maybank + SC Bonus</div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-3.5">
+        <div class="text-[11px] text-slate-400 uppercase">Cashback &amp; Bonus Int.</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 text-emerald-400 tabular-nums">${fmt(totalCashbackSgd)}</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">Latest statement balances</div>
       </div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400 uppercase">Total YTD CC Spend</div>
-        <div class="text-2xl font-bold mt-1 tabular-nums">${fmt(totalCC)}</div>
-        <div class="text-xs text-slate-400 mt-0.5">Est. earn: ${fmt(totalRew)} (${totalCC > 0 ? ((totalRew/totalCC)*100).toFixed(2) : '0.00'}%)</div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+        <div class="text-[11px] text-slate-400 uppercase">YTD Eligible CC Spend</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt0(totalCC)}</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">Est. earn: ${fmt(totalRew)} (${totalCC > 0 ? ((totalRew/totalCC)*100).toFixed(2) : '0.00'}%)${billedFeeTotal > 0 ? ` • Excl. ${fmt0(billedFeeTotal)} fees` : ""}</div>
       </div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400 uppercase">Routing Leak Groups</div>
-        <div class="text-2xl font-bold mt-1 text-rose-400 tabular-nums">${leaks.length}</div>
-        <div class="text-xs text-slate-400 mt-0.5">Cap overflows / exclusions</div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+        <div class="text-[11px] text-slate-400 uppercase">Annual Fee Exposure</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 text-rose-400 tabular-nums">${fmt0(totalAnnualFeeExposure)}/yr</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">${counts.ACTION} card${counts.ACTION!==1?'s':''} need waive/cut • ${leaks.length} leak groups</div>
       </div>
     </div>
 
     ${rewardRows.length ? `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <h2 class="text-sm font-semibold">🏆 Points, Miles &amp; Cashback Wallet (Actual Statement Balances)</h2>
-        <span class="text-xs text-slate-400">UOB 1 UNI$ = 2 mi • Citi/HSBC 2.5 pts = 1 mi</span>
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">🏆 Points, Miles &amp; Cashback Wallet</h2>
+        <span class="text-[11px] text-slate-400">UOB 1 UNI$ = 2 mi • Citi/HSBC 2.5 pts = 1 mi</span>
       </div>
-      <table class="w-full text-xs border-collapse">
-        <thead>
-          <tr class="border-b border-slate-800 text-slate-400 uppercase">
-            <th class="text-left py-2 pr-2">Program</th>
-            <th class="text-left py-2 pr-2">As Of</th>
-            <th class="text-right py-2 px-2">Current Balance</th>
-            <th class="text-right py-2 px-2">Earned (Latest)</th>
-            <th class="text-right py-2 px-2">KrisFlyer Equiv.</th>
-            <th class="text-right py-2 px-2">Est. Value</th>
-            <th class="text-left py-2 pl-2">Expiry / Notes</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rewardRows.map(r => {
-            const isCash = r.unit.toLowerCase().includes("cash");
-            const valSgd = isCash ? r.balance : r.kfMiles * (wb.mileVal || 0.0135);
-            const balDisp = isCash ? fmt(r.balance) : `${r.balance.toLocaleString("en-SG")} ${r.unit}`;
-            const earnDisp = isCash ? `+${fmt(r.earned)}` : `+${r.earned.toLocaleString("en-SG")}`;
-            return `
-              <tr class="border-b border-slate-800/60">
-                <td class="py-2 pr-2 font-semibold whitespace-nowrap">${r.program}</td>
-                <td class="py-2 pr-2 text-slate-400 tabular-nums">${r.month}</td>
-                <td class="py-2 px-2 text-right font-semibold tabular-nums">${balDisp}</td>
-                <td class="py-2 px-2 text-right text-emerald-400 tabular-nums">${earnDisp}</td>
-                <td class="py-2 px-2 text-right tabular-nums">${r.kfMiles > 0 ? r.kfMiles.toLocaleString("en-SG") + " mi" : "—"}</td>
-                <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(valSgd)}</td>
-                <td class="py-2 pl-2 text-slate-400">${r.expiry}${r.note ? " • " + r.note : ""}</td>
-              </tr>`;
-          }).join("")}
-        </tbody>
-      </table>
+      <!-- Desktop Table -->
+      <div class="hidden md:block overflow-x-auto">
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase">
+              <th class="text-left py-2 pr-2">Program</th>
+              <th class="text-left py-2 pr-2">As Of</th>
+              <th class="text-right py-2 px-2">Balance</th>
+              <th class="text-right py-2 px-2">Earned</th>
+              <th class="text-right py-2 px-2">KrisFlyer</th>
+              <th class="text-right py-2 px-2">Est. Value</th>
+              <th class="text-left py-2 pl-2">Expiry / Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rewardRows.map(r => {
+              const isCash = r.unit.toLowerCase().includes("cash");
+              const valSgd = isCash ? r.balance : r.kfMiles * mileVal;
+              const balDisp = isCash ? fmt(r.balance) : `${r.balance.toLocaleString("en-SG")} ${r.unit}`;
+              const earnDisp = isCash ? `+${fmt(r.earned)}` : `+${r.earned.toLocaleString("en-SG")}`;
+              const expCls = r.expDays !== null && r.expDays <= 30 ? "text-rose-400 font-bold" : (r.expDays !== null && r.expDays <= 90 ? "text-amber-300 font-semibold" : "text-slate-400");
+              return `
+                <tr class="border-b border-slate-800/60">
+                  <td class="py-2 pr-2 font-semibold whitespace-nowrap">${r.program}</td>
+                  <td class="py-2 pr-2 text-slate-400 tabular-nums">${r.month}</td>
+                  <td class="py-2 px-2 text-right font-semibold tabular-nums">${balDisp}</td>
+                  <td class="py-2 px-2 text-right text-emerald-400 tabular-nums">${earnDisp}</td>
+                  <td class="py-2 px-2 text-right tabular-nums">${r.kfMiles > 0 ? r.kfMiles.toLocaleString("en-SG") + " mi" : "—"}</td>
+                  <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(valSgd)}</td>
+                  <td class="py-2 pl-2 ${expCls}">${r.expiry}${r.expDays !== null && r.expDays <= 90 ? ` (${r.expDays}d!)` : ""}</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+      <!-- Mobile Stacked Wallet Cards -->
+      <div class="md:hidden space-y-2">
+        ${rewardRows.map(r => {
+          const isCash = r.unit.toLowerCase().includes("cash");
+          const valSgd = isCash ? r.balance : r.kfMiles * mileVal;
+          const expPill = r.expDays !== null && r.expDays <= 90
+            ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${r.expDays <= 30 ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300'}">Exp ${r.expiry} (${r.expDays}d)</span>`
+            : `<span class="text-[11px] text-slate-400">${r.expiry}</span>`;
+          return `
+            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-2.5 text-xs space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-100">${r.program}</span>
+                <span class="font-bold text-emerald-400 tabular-nums">${fmt(valSgd)}</span>
+              </div>
+              <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
+                <span>${isCash ? fmt(r.balance) : `${r.balance.toLocaleString("en-SG")} ${r.unit} (${r.kfMiles.toLocaleString("en-SG")} mi)`}</span>
+                ${expPill}
+              </div>
+            </div>`;
+        }).join("")}
+      </div>
     </div>` : ""}
 
     ${leaks.length ? `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
-      <h2 class="text-sm font-semibold mb-1">Detected Reward Leaks &amp; Cap Overflows</h2>
+      <h2 class="text-sm font-semibold">Detected Reward Leaks &amp; Cap Overflows (${leaks.length})</h2>
       ${leaks.map(l => `
-        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-rose-500 text-xs">
-          <div class="font-semibold">${l.source} — ${l.count} txn${l.count>1?'s':''} (${fmt(l.total)})</div>
-          <div class="text-slate-400 mt-0.5">${l.note}</div>
+        <div class="p-3 rounded-lg bg-slate-950 border-l-4 border-l-rose-500 text-xs space-y-1">
+          <div class="font-semibold text-slate-100">${l.source} — ${l.count} txn${l.count>1?'s':''} (${fmt(l.total)})</div>
+          <div class="text-slate-300">${l.note}</div>
+          ${l.samples.length ? `<div class="text-[11px] text-slate-500">Examples: ${l.samples.join(" • ")}</div>` : ""}
         </div>`).join("")}
     </div>` : ""}
 
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
-      <h2 class="text-sm font-semibold mb-3">Full Card Portfolio — Keep / Bench / Cut &amp; Annual Fee Waivers</h2>
-      <table class="w-full text-xs border-collapse">
-        <thead>
-          <tr class="border-b border-slate-800 text-slate-400 uppercase">
-            <th class="text-left py-2 pr-2">Card (Last 4)</th>
-            <th class="text-right py-2 px-2">YTD Spend</th>
-            <th class="text-right py-2 px-2">Monthly Cap</th>
-            <th class="text-right py-2 px-2">Annual Fee</th>
-            <th class="text-left py-2 px-2">Fee Deadline</th>
-            <th class="text-left py-2 px-2">Verdict</th>
-            <th class="text-left py-2 pl-2">Routing Rule &amp; Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows.map(c => `
-            <tr class="border-b border-slate-800/60">
-              <td class="py-2 pr-2 font-semibold whitespace-nowrap">${c.shortName} ${c.last4 ? `<span class="text-slate-400 font-normal">(${c.last4})</span>` : ""}</td>
-              <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(c.ytd)}</td>
-              <td class="py-2 px-2 text-right text-slate-400 tabular-nums">${c.cap ? fmt0(c.cap) : "Uncapped"}</td>
-              <td class="py-2 px-2 text-right tabular-nums">${fmt(c.annualFee)}</td>
-              <td class="py-2 px-2 whitespace-nowrap">${c.deadline}</td>
-              <td class="py-2 px-2 whitespace-nowrap">${badge(c.verdict)}</td>
-              <td class="py-2 pl-2 text-slate-400">${c.rule}</td>
-            </tr>`).join("")}
-        </tbody>
-      </table>
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">Full Card Portfolio (${filteredPortfolio.length})</h2>
+        <div class="inline-flex bg-slate-950 border border-slate-800 rounded-lg p-0.5 gap-0.5 text-[11px]">
+          ${[["ALL", `All (${counts.ALL})`], ["ACTION", `Action (${counts.ACTION})`], ["CORE", `Core (${counts.CORE})`], ["BENCH", `Bench (${counts.BENCH})`]].map(([k, lbl]) => `
+            <button onclick="cardPortfolioFilter='${k}';renderApp()" class="px-2.5 py-1 rounded-md font-semibold ${cardPortfolioFilter===k ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}">${lbl}</button>
+          `).join("")}
+        </div>
+      </div>
+
+      <!-- Desktop Table -->
+      <div class="hidden md:block overflow-x-auto">
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase">
+              <th class="text-left py-2 pr-2">Card (Last 4)</th>
+              <th class="text-right py-2 px-2">YTD Spend</th>
+              <th class="text-right py-2 px-2">Cap</th>
+              <th class="text-right py-2 px-2">Annual Fee</th>
+              <th class="text-left py-2 px-2">Fee Deadline</th>
+              <th class="text-left py-2 px-2">Verdict</th>
+              <th class="text-left py-2 pl-2">Routing Rule &amp; Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredPortfolio.map(c => {
+              const dlCls = c.isUrgentFee ? (c.feeDays <= 14 ? "text-rose-400 font-bold" : "text-amber-300 font-semibold") : "text-slate-300";
+              return `
+                <tr class="border-b border-slate-800/60">
+                  <td class="py-2 pr-2 font-semibold whitespace-nowrap">${c.shortName} ${c.last4 ? `<span class="text-slate-400 font-normal">(${c.last4})</span>` : ""}</td>
+                  <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(c.ytd)}</td>
+                  <td class="py-2 px-2 text-right text-slate-400 tabular-nums">${c.cap ? fmt0(c.cap) : "Uncapped"}</td>
+                  <td class="py-2 px-2 text-right tabular-nums">${fmt(c.annualFee)}</td>
+                  <td class="py-2 px-2 whitespace-nowrap tabular-nums ${dlCls}">${c.deadline || "N/A"}</td>
+                  <td class="py-2 px-2 whitespace-nowrap">${badge(c.verdict)}</td>
+                  <td class="py-2 pl-2 text-slate-400">${c.rule}</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Mobile Stacked Portfolio Cards -->
+      <div class="md:hidden space-y-2">
+        ${filteredPortfolio.map(c => {
+          const dlCls = c.isUrgentFee ? "text-rose-400 font-semibold" : "text-slate-400";
+          return `
+            <div class="rounded-lg bg-slate-950/80 border ${c.group === 'ACTION' ? 'border-rose-500/40' : 'border-slate-800'} p-3 text-xs space-y-1.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="font-semibold text-slate-100">${c.shortName} ${c.last4 ? `<span class="text-slate-400 font-normal">(${c.last4})</span>` : ""}</div>
+                ${badge(c.verdict)}
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums pt-1 border-t border-slate-800/70">
+                <span class="text-slate-200">YTD: <strong>${fmt0(c.ytd)}</strong> • Cap: ${c.cap ? fmt0(c.cap) : "∞"}</span>
+                <span class="${dlCls}">Fee ${fmt0(c.annualFee)} • ${c.deadline || "N/A"}</span>
+              </div>
+              <p class="text-[11px] text-slate-400 leading-snug">${c.rule}</p>
+            </div>`;
+        }).join("")}
+      </div>
     </div>`;
 }
 
@@ -2139,11 +2357,10 @@ function renderApp() {
   renderHeaderControls(wb);
   const el = document.getElementById("appView");
   if (activeTab === "exp") el.innerHTML = renderExpensesTab(wb);
-  else if (activeTab === "guide") el.innerHTML = renderPocketGuideTab(wb);
   else if (activeTab === "nw") el.innerHTML = renderNetWorthTab(wb);
   else if (activeTab === "ins") el.innerHTML = renderInsuranceTab(wb);
   else if (activeTab === "docs") el.innerHTML = renderMissingDocsTab(wb);
-  else el.innerHTML = renderCardsLabTab(wb);
+  else el.innerHTML = renderCardsTab(wb);
 }
 
 /* Boot: consume magic link -> render cached instantly if present -> sync live */
