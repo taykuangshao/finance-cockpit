@@ -851,7 +851,13 @@ function renderCardsTab(wb) {
   const rawCards = (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__"));
   const ruleByName = Object.fromEntries(rawCards.map(r => [r.shortName, r]));
 
-  const rewardRows = (wb.cardRules || []).filter(r => r.shortName === "__REWARD__").map(r => {
+  // Credit-card-only rewards (exclude direct airline loyalty accounts like Singapore Airlines KrisFlyer)
+  const rewardRows = (wb.cardRules || []).filter(r => {
+    if (r.shortName !== "__REWARD__") return false;
+    const b = String(r.bank || "").toLowerCase();
+    const u = String(r.rewardType || "").toLowerCase();
+    return b !== "singapore airlines" && !u.includes("airline");
+  }).map(r => {
     const expStr = String(r.deadline || "N/A").trim();
     const isVerifiedZero = /^stmt:\s*0\s*exp/i.test(expStr);
     const isInferredRule = /^rule:/i.test(expStr);
@@ -1114,7 +1120,7 @@ function renderCardsTab(wb) {
 
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-3.5">
-        <div class="text-[11px] text-slate-400 uppercase">KrisFlyer Miles Pool</div>
+        <div class="text-[11px] text-slate-400 uppercase">Credit Card Miles Pool (KF)</div>
         <div class="text-xl sm:text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} KF mi</div>
         <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums"><strong class="text-slate-200">${transferableKfMiles.toLocaleString("en-SG")}</strong> ready (10k blocks) • ≈ ${fmt0(milesValueSgd)}</div>
       </div>
@@ -1299,15 +1305,21 @@ function renderTravelTab(wb) {
   });
 
   const milesPrograms = rewardRows.filter(r => r.kfMiles > 0);
-  const totalKfMiles = milesPrograms.reduce((s, r) => s + r.kfMiles, 0);
-  const transferableKfMiles = milesPrograms.reduce((s, r) => s + (r.kfMiles >= 10000 ? Math.floor(r.kfMiles / 10000) * 10000 : 0), 0);
-  const citiHsbcAltGross = milesPrograms.reduce((s, r) => {
+  const isAirlineRow = r => String(r.bank || "").toLowerCase() === "singapore airlines" || String(r.unit || "").toLowerCase().includes("airline");
+  const sqKfMiles = milesPrograms.filter(isAirlineRow).reduce((s, r) => s + r.kfMiles, 0);
+  const cardMilesPrograms = milesPrograms.filter(r => !isAirlineRow(r));
+  const cardKfMiles = cardMilesPrograms.reduce((s, r) => s + r.kfMiles, 0);
+  const cardKfReady = cardMilesPrograms.reduce((s, r) => s + (r.kfMiles >= 10000 ? Math.floor(r.kfMiles / 10000) * 10000 : 0), 0);
+  const totalKfMiles = sqKfMiles + cardKfMiles;
+  const transferableKfMiles = sqKfMiles + cardKfReady;
+
+  const citiHsbcAltGross = cardMilesPrograms.reduce((s, r) => {
     const b = String(r.bank || "").toLowerCase();
     if (b === "citi") return s + r.kfMiles;
     if (b === "hsbc") return s + Math.round(r.balance / 2.5);
     return s;
   }, 0);
-  const citiHsbcAltReady = milesPrograms.reduce((s, r) => {
+  const citiHsbcAltReady = cardMilesPrograms.reduce((s, r) => {
     const b = String(r.bank || "").toLowerCase();
     if (b === "citi" && r.kfMiles >= 10000) return s + Math.floor(r.kfMiles / 10000) * 10000;
     if (b === "hsbc") {
@@ -1360,9 +1372,9 @@ function renderTravelTab(wb) {
   return `
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
-        <div class="text-[11px] text-slate-400 uppercase">KrisFlyer / All-Bank Pool</div>
+        <div class="text-[11px] text-slate-400 uppercase">Total KrisFlyer Pool (SQ + Cards)</div>
         <div class="text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} mi</div>
-        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums"><strong class="text-slate-200">${transferableKfMiles.toLocaleString("en-SG")}</strong> ready (10k blocks) • ≈ ${fmt0(totalKfMiles * mileVal)} @ ${(mileVal*100).toFixed(2)}¢</div>
+        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${sqKfMiles > 0 ? `SQ Acct: <strong class="text-emerald-300">${sqKfMiles.toLocaleString("en-SG")}</strong> + Cards: <strong class="text-slate-200">${cardKfReady.toLocaleString("en-SG")}</strong> ready` : `Cards: <strong class="text-slate-200">${cardKfReady.toLocaleString("en-SG")}</strong> ready • <button onclick="activeTab='docs';renderApp()" class="text-sky-400 hover:underline">Upload SQ stmt →</button>`}</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-cyan-400 rounded-xl p-4">
         <div class="text-[11px] text-slate-400 uppercase">Flexible Partner Pool (2.5:1)</div>
