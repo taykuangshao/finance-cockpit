@@ -115,7 +115,7 @@ function badge(text) {
   if (s.includes("CUT") || s.includes("Cancel") || s.includes("Over") || s.includes("Cut") || s.includes("Waive") || s.includes("WAIVE") || s.includes("FULL") || s.includes("Avoid")) {
     return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 whitespace-nowrap">${s}</span>`;
   }
-  if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core") || s.includes("Sweet Spot") || s.includes("Best Non-KF") || s.includes("Best 2-Pax")) {
+  if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core") || s.includes("Sweet Spot") || s.includes("Best Non-KF") || s.includes("Best 2-Pax") || s.includes("Almost Ready")) {
     return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">${s}</span>`;
   }
   if (s.includes("Tactical") || s.includes("Max Value") || s.includes("Balanced") || s.includes("Joint") || s.includes("Primary Goal") || s.includes("Partner Arbitrage") || s.includes("Pay Cash")) {
@@ -296,11 +296,12 @@ function renderHeaderControls(wb) {
   const totalMissingDocs = missingStmtsCount + missingInsDocsCount;
 
   const tabs = [
-    { id: "exp",   label: "🏠 Expenses" },
-    { id: "cards", label: "💳 Cards" },
-    { id: "nw",    label: "📊 Net Worth" },
-    { id: "ins",   label: "🛡️ Insurance" },
-    { id: "docs",  label: `📋 Missing Docs${totalMissingDocs > 0 ? ` (${totalMissingDocs})` : ""}` }
+    { id: "exp",    label: "🏠 Expenses" },
+    { id: "cards",  label: "💳 Cards" },
+    { id: "travel", label: "✈️ Travel" },
+    { id: "nw",     label: "📊 Net Worth" },
+    { id: "ins",    label: "🛡️ Insurance" },
+    { id: "docs",   label: `📋 Missing Docs${totalMissingDocs > 0 ? ` (${totalMissingDocs})` : ""}` }
   ];
   const tabsEl = document.getElementById("mainTabs");
   tabsEl.innerHTML = tabs.map(t => `
@@ -873,18 +874,6 @@ function renderCardsTab(wb) {
     };
   });
 
-  const mileTargets = (wb.cardRules || []).filter(r => r.shortName === "__MILEMETA__").map(r => ({
-    id: r.fullName,
-    program: r.bank,
-    route: r.last4,
-    cabin: r.rewardType,
-    targetCpm: r.bonusRate,
-    milesReq: Number(r.minSpend || 0),
-    banks: r.deadline || "",
-    verdict: r.verdict || "",
-    note: r.rule || ""
-  }));
-
   const mileVal = Number(wb.mileVal || 0.0125);
   const totalKfMiles = rewardRows.reduce((s, r) => s + r.kfMiles, 0);
   const transferableKfMiles = rewardRows.reduce((s, r) => s + (r.kfMiles >= 10000 ? Math.floor(r.kfMiles / 10000) * 10000 : 0), 0);
@@ -1150,7 +1139,10 @@ function renderCardsTab(wb) {
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-sm font-semibold">🏆 Points, Miles &amp; Cashback Wallet</h2>
-        <span class="text-[11px] text-slate-400">UOB 1:2 KF/Asia • Citi 2.5:1 • HSBC 3:1 KF (2.5:1 Asia/Avios)</span>
+        <div class="flex items-center gap-3">
+          <span class="hidden sm:inline text-[11px] text-slate-400">UOB 1:2 KF/Asia • Citi 2.5:1 • HSBC 3:1 KF (2.5:1 Asia/Avios)</span>
+          <button onclick="activeTab='travel';renderApp()" class="text-[11px] text-sky-400 font-semibold hover:underline whitespace-nowrap">✈️ Travel Goals →</button>
+        </div>
       </div>
       <!-- Desktop Table -->
       <div class="hidden md:block overflow-x-auto">
@@ -1206,62 +1198,6 @@ function renderCardsTab(wb) {
         }).join("")}
       </div>
     </div>` : ""}
-
-    ${mileTargets.length ? (() => {
-      const citiHsbcAltGross = rewardRows.reduce((s, r) => {
-        const b = String(r.bank || "").toLowerCase();
-        if (b === "citi" && r.kfMiles > 0) return s + r.kfMiles;
-        if (b === "hsbc" && r.balance > 0) return s + Math.round(r.balance / 2.5);
-        return s;
-      }, 0);
-      const citiHsbcAltReady = rewardRows.reduce((s, r) => {
-        const b = String(r.bank || "").toLowerCase();
-        if (b === "citi" && r.kfMiles >= 10000) return s + Math.floor(r.kfMiles / 10000) * 10000;
-        if (b === "hsbc") {
-          const alt = Math.round(r.balance / 2.5);
-          if (alt >= 10000) return s + Math.floor(alt / 10000) * 10000;
-        }
-        return s;
-      }, 0);
-      return `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold">✈️ Miles Redemption Sweet Spots &amp; Trip Triage (2 Pax)</h2>
-        <span class="text-[11px] text-slate-400 tabular-nums">KF Pool: <strong class="text-amber-300">${totalKfMiles.toLocaleString("en-SG")}</strong> (${transferableKfMiles.toLocaleString("en-SG")} ready) • Citi+HSBC Flex: <strong class="text-cyan-300">${citiHsbcAltGross.toLocaleString("en-SG")}</strong></span>
-      </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        ${mileTargets.map(m => {
-          const isFlexOnly = !String(m.banks || "").includes("UOB") && (String(m.banks || "").includes("Citi") || String(m.banks || "").includes("HSBC"));
-          const eligGross = isFlexOnly ? citiHsbcAltGross : totalKfMiles;
-          const eligReady = isFlexOnly ? citiHsbcAltReady : transferableKfMiles;
-          const pct = m.milesReq > 0 ? Math.min(100, (eligGross / m.milesReq) * 100) : 0;
-          const canBookNow = m.milesReq > 0 && eligReady >= m.milesReq;
-          const isPayCash = m.milesReq === 0 && String(m.verdict || "").toLowerCase().includes("pay cash");
-          return `
-            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3 text-xs space-y-1.5">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="text-[11px] text-sky-300 font-semibold">${m.program}</div>
-                  <div class="font-semibold text-slate-100 leading-snug">${m.route}</div>
-                </div>
-                ${badge(m.verdict)}
-              </div>
-              ${m.milesReq > 0 ? `
-              <div class="space-y-1 pt-0.5">
-                <div class="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                  <span>${eligGross.toLocaleString("en-SG")} / ${m.milesReq.toLocaleString("en-SG")} mi • ${m.cabin} (${m.targetCpm})</span>
-                  <span class="${canBookNow ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}">${canBookNow ? '✓ Bookable now' : `${pct.toFixed(0)}% of goal`}</span>
-                </div>
-                <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                  <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${canBookNow ? '#10b981' : '#f59e0b'}"></div>
-                </div>
-              </div>` : `<div class="text-[11px] ${isPayCash ? 'text-cyan-300' : 'text-rose-300'} font-medium">${m.cabin} • ${m.targetCpm}</div>`}
-              <div class="text-[11px] text-slate-400 leading-snug">${m.note} <span class="text-slate-500">(${m.banks})</span></div>
-            </div>`;
-        }).join("")}
-      </div>
-    </div>`;
-    })() : ""}
 
     ${leaks.length ? `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
@@ -1335,6 +1271,182 @@ function renderCardsTab(wb) {
         }).join("")}
       </div>
     </div>`;
+}
+
+/* TAB 3: Travel Goals & Miles Redemption Planner (Powered by /travel-advisor & __MILEMETA__) */
+function renderTravelTab(wb) {
+  const mileVal = Number(wb.mileVal || 0.0125);
+  const rewardRows = (wb.cardRules || []).filter(r => r.shortName === "__REWARD__").map(r => {
+    const expStr = String(r.deadline || "N/A").trim();
+    const isVerifiedZero = /^stmt:\s*0\s*exp/i.test(expStr);
+    const isInferredRule = /^rule:/i.test(expStr);
+    const expDate = (isVerifiedZero || isInferredRule) ? null : parseFlexDate_(expStr);
+    const expDays = expDate ? daysUntil_(expDate) : null;
+    const expStatus = isVerifiedZero ? "verified_zero" : (isInferredRule ? "inferred" : (expDate ? "verified_exp" : "none"));
+    return {
+      program: r.fullName,
+      bank: r.bank,
+      unit: r.rewardType,
+      rateHint: r.bonusRate || "",
+      balance: Number(r.minSpend || 0),
+      kfMiles: Number(r.cap || 0),
+      expiry: expStr,
+      expDays,
+      expStatus,
+      month: r.verdict || "",
+      note: r.rule || ""
+    };
+  });
+
+  const milesPrograms = rewardRows.filter(r => r.kfMiles > 0);
+  const totalKfMiles = milesPrograms.reduce((s, r) => s + r.kfMiles, 0);
+  const transferableKfMiles = milesPrograms.reduce((s, r) => s + (r.kfMiles >= 10000 ? Math.floor(r.kfMiles / 10000) * 10000 : 0), 0);
+  const citiHsbcAltGross = milesPrograms.reduce((s, r) => {
+    const b = String(r.bank || "").toLowerCase();
+    if (b === "citi") return s + r.kfMiles;
+    if (b === "hsbc") return s + Math.round(r.balance / 2.5);
+    return s;
+  }, 0);
+  const citiHsbcAltReady = milesPrograms.reduce((s, r) => {
+    const b = String(r.bank || "").toLowerCase();
+    if (b === "citi" && r.kfMiles >= 10000) return s + Math.floor(r.kfMiles / 10000) * 10000;
+    if (b === "hsbc") {
+      const alt = Math.round(r.balance / 2.5);
+      if (alt >= 10000) return s + Math.floor(alt / 10000) * 10000;
+    }
+    return s;
+  }, 0);
+
+  const mileTargets = (wb.cardRules || []).filter(r => r.shortName === "__MILEMETA__").map(r => {
+    const banks = r.deadline || "";
+    const isFlexOnly = !banks.includes("UOB") && (banks.includes("Citi") || banks.includes("HSBC"));
+    const eligGross = isFlexOnly ? citiHsbcAltGross : totalKfMiles;
+    const eligReady = isFlexOnly ? citiHsbcAltReady : transferableKfMiles;
+    const milesReq = Number(r.minSpend || 0);
+    const pct = milesReq > 0 ? Math.min(100, (eligGross / milesReq) * 100) : 0;
+    const gap = milesReq > 0 ? Math.max(0, milesReq - eligGross) : 0;
+    const canBookNow = milesReq > 0 && eligReady >= milesReq;
+    const isPayCash = milesReq === 0 && String(r.verdict || "").toLowerCase().includes("pay cash");
+    return {
+      id: r.fullName,
+      program: r.bank,
+      route: r.last4,
+      cabin: r.rewardType,
+      targetCpm: r.bonusRate,
+      milesReq,
+      banks,
+      verdict: r.verdict || "",
+      note: r.rule || "",
+      isFlexOnly,
+      eligGross,
+      eligReady,
+      pct,
+      gap,
+      canBookNow,
+      isPayCash
+    };
+  });
+
+  const bookableCount = mileTargets.filter(m => m.canBookNow).length;
+  const payCashCount = mileTargets.filter(m => m.isPayCash).length;
+
+  const renderExpPill = r => {
+    if (r.expStatus === "verified_zero") return `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 whitespace-nowrap">✅ ${r.expiry}</span>`;
+    if (r.expStatus === "verified_exp" && r.expDays !== null && r.expDays <= 90) return `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 whitespace-nowrap">🚨 Exp ${r.expiry} (${r.expDays}d)</span>`;
+    if (r.expStatus === "inferred") return `<span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-500/15 text-sky-300 whitespace-nowrap">ℹ️ ${r.expiry}</span>`;
+    return `<span class="text-[11px] text-slate-400">${r.expiry}</span>`;
+  };
+
+  return `
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
+        <div class="text-[11px] text-slate-400 uppercase">KrisFlyer / All-Bank Pool</div>
+        <div class="text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} mi</div>
+        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums"><strong class="text-slate-200">${transferableKfMiles.toLocaleString("en-SG")}</strong> ready (10k blocks) • ≈ ${fmt0(totalKfMiles * mileVal)} @ ${(mileVal*100).toFixed(2)}¢</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-cyan-400 rounded-xl p-4">
+        <div class="text-[11px] text-slate-400 uppercase">Flexible Partner Pool (2.5:1)</div>
+        <div class="text-2xl font-bold mt-1 text-cyan-300 tabular-nums">${citiHsbcAltGross.toLocaleString("en-SG")} mi</div>
+        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums"><strong class="text-slate-200">${citiHsbcAltReady.toLocaleString("en-SG")}</strong> ready • Avios / EVA Air / Asia Miles</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-4">
+        <div class="text-[11px] text-slate-400 uppercase">Active Travel Goals</div>
+        <div class="text-2xl font-bold mt-1 text-emerald-400 tabular-nums">${mileTargets.length} Planned</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">${bookableCount} bookable now • ${payCashCount} pay-cash (4 mpd)</div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+        <div class="font-semibold text-amber-300">1. Burn Siloed Bank Points on KrisFlyer First</div>
+        <div class="text-[11px] text-slate-400 leading-relaxed">Use <strong>UOB UNI$</strong> (1:2 KrisFlyer / Asia Miles only) for Singapore Airlines or Star Alliance redemptions before touching flexible bank points.</div>
+      </div>
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+        <div class="font-semibold text-cyan-300">2. Protect Flexible Points for Partner Arbitrage</div>
+        <div class="text-[11px] text-slate-400 leading-relaxed">Keep <strong>Citi &amp; HSBC</strong> (2.5:1, S$0 HSBC fee) for <strong>Qatar Avios</strong> (25% Privilege Deals), <strong>EVA Air IML</strong> (up to 26.6% fewer miles on SQ Biz), or <strong>Cathay Asia Miles</strong>.</div>
+      </div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">✈️ Upcoming Trip Roadmap &amp; Miles Goals</h2>
+        <span class="text-[11px] text-slate-400">Managed via <strong class="text-slate-200">/travel-advisor</strong> • Eligible bank pools calculated live</span>
+      </div>
+      ${mileTargets.length ? `
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        ${mileTargets.map(m => `
+          <div class="rounded-xl bg-slate-950/85 border ${m.canBookNow ? 'border-emerald-500/40' : (m.isPayCash ? 'border-cyan-500/30' : 'border-slate-800')} p-3.5 text-xs space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-[11px] text-sky-300 font-semibold">${m.program}</div>
+                <div class="text-sm font-bold text-slate-100 leading-snug mt-0.5">${m.route}</div>
+              </div>
+              ${badge(m.verdict)}
+            </div>
+            ${m.milesReq > 0 ? `
+            <div class="space-y-1.5 pt-0.5">
+              <div class="flex items-center justify-between text-[11px] text-slate-300 tabular-nums">
+                <span><strong>${m.eligGross.toLocaleString("en-SG")}</strong> / ${m.milesReq.toLocaleString("en-SG")} mi <span class="text-slate-400">(${m.cabin})</span></span>
+                <span class="${m.canBookNow ? 'text-emerald-400 font-bold' : 'text-amber-300 font-semibold'}">${m.canBookNow ? '✓ Bookable now' : `${m.pct.toFixed(0)}% • ${m.gap.toLocaleString("en-SG")} to go`}</span>
+              </div>
+              <div class="h-2 rounded-full bg-slate-900 overflow-hidden">
+                <div class="h-full rounded-full transition-all" style="width:${m.pct.toFixed(0)}%;background:${m.canBookNow ? '#10b981' : (m.pct >= 75 ? '#38bdf8' : '#f59e0b')}"></div>
+              </div>
+              <div class="flex items-center justify-between text-[10px] text-slate-400">
+                <span>Target yield: <strong class="text-slate-200">${m.targetCpm}</strong></span>
+                <span>Eligible: ${m.banks}</span>
+              </div>
+            </div>` : `
+            <div class="flex items-center justify-between text-[11px] pt-0.5">
+              <span class="${m.isPayCash ? 'text-cyan-300' : 'text-rose-300'} font-semibold">${m.cabin} • ${m.targetCpm}</span>
+              <span class="text-[10px] text-slate-400">${m.banks}</span>
+            </div>`}
+            <p class="text-[11px] text-slate-400 leading-relaxed pt-1 border-t border-slate-800/70">${m.note}</p>
+          </div>`).join("")}
+      </div>` : `<div class="text-xs text-slate-400 py-4 text-center">No travel goals synced yet. Run <code class="text-sky-300">/travel-advisor</code> to populate your trip roadmap.</div>`}
+    </div>
+
+    ${milesPrograms.length ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">🏦 Miles Balances by Bank</h2>
+        <button onclick="activeTab='cards';activeCardView='lab';renderApp()" class="text-[11px] text-sky-400 font-semibold hover:underline">Full Card Wallet →</button>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+        ${milesPrograms.map(r => `
+          <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3 text-xs space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-slate-100">${r.program}</span>
+              ${renderExpPill(r)}
+            </div>
+            <div class="flex items-baseline justify-between gap-2 tabular-nums">
+              <span class="text-base font-bold text-amber-300">${r.kfMiles.toLocaleString("en-SG")} KF mi</span>
+              <span class="text-[11px] text-slate-400">${r.balance.toLocaleString("en-SG")} ${r.unit}</span>
+            </div>
+            <div class="text-[11px] text-slate-400 leading-snug">${r.note || r.rateHint}</div>
+          </div>`).join("")}
+      </div>
+    </div>` : ""}`;
 }
 
 /* TAB 5: Scenario-Driven Insurance Coverage Cockpit (Passive View) */
@@ -2443,6 +2555,7 @@ function renderApp() {
   renderHeaderControls(wb);
   const el = document.getElementById("appView");
   if (activeTab === "exp") el.innerHTML = renderExpensesTab(wb);
+  else if (activeTab === "travel") el.innerHTML = renderTravelTab(wb);
   else if (activeTab === "nw") el.innerHTML = renderNetWorthTab(wb);
   else if (activeTab === "ins") el.innerHTML = renderInsuranceTab(wb);
   else if (activeTab === "docs") el.innerHTML = renderMissingDocsTab(wb);
