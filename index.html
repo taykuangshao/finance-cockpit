@@ -1515,19 +1515,34 @@ function renderInsuranceTab(wb) {
 
   const allTargets = (wb.cardRules || [])
     .filter(r => r.shortName === "__INSTGT__")
-    .map(r => ({
-      key: r.fullName,
-      label: r.bank,
-      owner: (r.last4 || "Primary").trim(),
-      unit: r.rewardType || "lump",
-      targetText: r.bonusRate || "",
-      targetSgd: Number(r.minSpend || 0),
-      horizonAge: Number(r.cap || 65),
-      selfInsurable: Number(r.annualFee || 0) === 1,
-      stepDownYear: r.deadline || "",
-      strategyNote: r.verdict || "",
-      rationale: r.rule || ""
-    }));
+    .map(r => {
+      const unit = r.rewardType || "lump";
+      const rawText = String(r.bonusRate || "");
+      let targetText = rawText;
+      let targetBasis = "";
+      let combinedCapSgd = 0;
+      if (unit !== "ward") {
+        const [basisPart, capPart] = rawText.split("||cap:");
+        targetBasis = (basisPart || "").trim();
+        combinedCapSgd = capPart ? (Number(capPart) || 0) : 0;
+        targetText = "";
+      }
+      return {
+        key: r.fullName,
+        label: r.bank,
+        owner: (r.last4 || "Primary").trim(),
+        unit,
+        targetText,
+        targetBasis,
+        combinedCapSgd,
+        targetSgd: Number(r.minSpend || 0),
+        horizonAge: Number(r.cap || 65),
+        selfInsurable: Number(r.annualFee || 0) === 1,
+        stepDownYear: r.deadline || "",
+        strategyNote: r.verdict || "",
+        rationale: r.rule || ""
+      };
+    });
 
   const allMeta = (wb.cardRules || [])
     .filter(r => r.shortName === "__INSMETA__")
@@ -1726,11 +1741,21 @@ function renderInsuranceTab(wb) {
           : "No portable Hospital Shield policy recorded yet.")
       : (tHosp.strategyNote || tHosp.rationale);
 
+    function calcCappedDis(portAmt, workAmt, capSgd) {
+      const rawWork = insPortableOnly ? 0 : workAmt;
+      const rawTotal = portAmt + rawWork;
+      const capped = !insPortableOnly && capSgd > 0 && rawTotal > capSgd;
+      const effTotal = capped ? capSgd : rawTotal;
+      const effWork = Math.max(0, effTotal - portAmt);
+      return { effTotal, effWork, rawWork, capped };
+    }
+
     // 2. Critical Illness Scenario Card (Early + Severe)
     const eciEff = prof.portEci + (insPortableOnly ? 0 : prof.workEci);
     const lciEff = prof.portLci + (insPortableOnly ? 0 : prof.workLci);
-    const ciAllOk = prof.portEci >= tEci.targetSgd && prof.portLci >= tLci.targetSgd;
-    const ciEffOk = eciEff >= tEci.targetSgd && lciEff >= tLci.targetSgd;
+    const eciSelfInsuredOnly = tEci.targetSgd <= 0 && tEci.selfInsurable;
+    const ciAllOk = (eciSelfInsuredOnly || prof.portEci >= tEci.targetSgd) && prof.portLci >= tLci.targetSgd;
+    const ciEffOk = (eciSelfInsuredOnly || eciEff >= tEci.targetSgd) && lciEff >= tLci.targetSgd;
     const ciBadge = ciAllOk
       ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">✅ Portable Covered</span>`
       : (ciEffOk
@@ -1739,10 +1764,13 @@ function renderInsuranceTab(wb) {
     const ciPols = prof.policies.filter(p => p.eci > 0 || p.lci > 0);
 
     // 3. Disability Scenario Card (Working-Age + Lifetime Daily Living Care)
-    const disEff = prof.portDis + (insPortableOnly ? 0 : prof.workDis);
+    const disCalc = calcCappedDis(prof.portDis, prof.workDis, tDis.combinedCapSgd);
+    const disEff = disCalc.effTotal;
     const ltcEff = prof.portLtc + (insPortableOnly ? 0 : prof.workLtc);
-    const disAllOk = prof.portDis >= tDis.targetSgd && prof.portLtc >= tLtc.targetSgd;
-    const disEffOk = disEff >= tDis.targetSgd && ltcEff >= tLtc.targetSgd;
+    const ltcGap = Math.max(0, tLtc.targetSgd - ltcEff);
+    const ltcSelfOk = ltcEff >= tLtc.targetSgd || (tLtc.selfInsurable && ltcEff > 0 && ltcEff >= tLtc.targetSgd * 0.75);
+    const disAllOk = prof.portDis >= tDis.targetSgd && (prof.portLtc >= tLtc.targetSgd || ltcSelfOk);
+    const disEffOk = disEff >= tDis.targetSgd && ltcSelfOk;
     const disBadge = disAllOk
       ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">✅ Portable Covered</span>`
       : (disEffOk
@@ -1760,6 +1788,7 @@ function renderInsuranceTab(wb) {
     const ownerInMortgage = mortgageMeta && mortgageMeta.owner.split("|").map(s => s.trim()).includes(ownerName);
     const mortShare = ownerInMortgage ? mortgageMeta.shareSgd : 0;
     const mortSurplus = prof.portDeath - mortShare;
+    const netFamilyIns = dthEff - mortShare;
     const dthNote = insPortableOnly
       ? (mortShare > 0
           ? (mortSurplus >= 0
@@ -1834,18 +1863,30 @@ function renderInsuranceTab(wb) {
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
                   <span class="text-slate-300 font-medium">Early-Stage CI <span class="text-slate-500 font-normal">(to ${tEci.stepDownYear})</span></span>
-                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(eciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tEci.targetSgd)} need</span></span>
+                  ${eciSelfInsuredOnly
+                    ? `<span class="tabular-nums"><strong class="text-emerald-400 text-sm">${eciEff > 0 ? `${fmt0(eciEff)} bonus` : "Self-Insured"}</strong> <span class="text-slate-400">${eciEff > 0 ? "• Self-Insured" : "• S$0 target"}</span></span>`
+                    : `<span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(eciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tEci.targetSgd)} target</span></span>`}
                 </div>
-                ${twoToneBar(prof.portEci, prof.workEci, tEci.targetSgd)}
+                ${eciSelfInsuredOnly
+                  ? twoToneBar(eciEff > 0 ? eciEff : 1, 0, eciEff > 0 ? eciEff : 1)
+                  : twoToneBar(prof.portEci, prof.workEci, tEci.targetSgd)}
+                ${tEci.targetBasis ? `<div class="text-[11px] text-slate-400">${tEci.targetBasis}</div>` : ""}
               </div>
 
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
                   <span class="text-slate-300 font-medium">Severe CI &amp; Cancer Drugs <span class="text-slate-500 font-normal">(to ${tLci.stepDownYear})</span></span>
-                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(lciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tLci.targetSgd)} need</span></span>
+                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(lciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tLci.targetSgd)} target</span></span>
                 </div>
                 ${twoToneBar(prof.portLci, prof.workLci, tLci.targetSgd)}
+                ${tLci.targetBasis ? `<div class="text-[11px] text-slate-400">${tLci.targetBasis}</div>` : ""}
               </div>
+
+              ${liquidBufferSgd > 0 ? `
+              <div class="px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800/80 flex items-center justify-between gap-2 tabular-nums">
+                <span class="text-slate-400">Liquid NW Self-Insurance Cushion</span>
+                <span class="font-semibold text-emerald-400">${fmt0(liquidBufferSgd)}</span>
+              </div>` : ""}
             </div>
           </div>
 
@@ -1857,7 +1898,6 @@ function renderInsuranceTab(wb) {
                 ${ciPols.map(p => `<div><strong class="text-slate-200">${p.name}</strong> (${p.expiry}) — ${p.coverage}</div>`).join("")}
                 ${tEci.rationale ? `<div class="pt-1"><strong>Early-Stage CI:</strong> ${tEci.rationale}</div>` : ""}
                 ${tLci.rationale ? `<div><strong>Severe CI:</strong> ${tLci.rationale}</div>` : ""}
-                ${liquidBufferSgd > 0 ? `<div class="text-emerald-400/90">Liquid Net Worth self-insurance cushion: ${fmt0(liquidBufferSgd)}</div>` : ""}
               </div>
             </details>
           </div>
@@ -1877,22 +1917,27 @@ function renderInsuranceTab(wb) {
             <div class="space-y-3 text-xs">
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
-                  <span class="text-slate-300 font-medium">Income Replacement <span class="text-slate-500 font-normal">(to ${tDis.stepDownYear})</span></span>
-                  <span class="tabular-nums">
-                    <strong class="text-emerald-400 text-sm">${fmt0(prof.portDis)}/mo</strong>
-                    ${!insPortableOnly && prof.workDis > 0 ? `<span class="text-sky-300 font-semibold"> + ${fmt0(prof.workDis)}/mo work</span>` : ""}
-                    <span class="text-slate-400"> / ${fmt0(tDis.targetSgd)}/mo need</span>
-                  </span>
+                  <span class="text-slate-300 font-medium">Working-Age Income <span class="text-slate-500 font-normal">(to ${tDis.stepDownYear})</span></span>
+                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(disEff)}/mo</strong> <span class="text-slate-400">/ ${fmt0(tDis.targetSgd)}/mo target</span></span>
                 </div>
-                ${twoToneBar(prof.portDis, prof.workDis, tDis.targetSgd)}
+                ${twoToneBar(prof.portDis, disCalc.effWork, tDis.targetSgd)}
+                <div class="text-[11px] text-slate-400 tabular-nums">
+                  <span class="text-emerald-400">●</span> ${fmt0(prof.portDis)}/mo portable${!insPortableOnly && disCalc.rawWork > 0
+                    ? ` · <span class="text-sky-400">●</span> +${fmt0(disCalc.effWork)}/mo work${disCalc.capped ? ` (${fmt0(disCalc.rawWork)}/mo capped at ${fmt0(tDis.combinedCapSgd)}/mo)` : ""}`
+                    : (prof.workDis > 0 ? " (employer cover excluded)" : "")}
+                </div>
+                ${tDis.targetBasis ? `<div class="text-[11px] text-slate-500">Target basis: ${tDis.targetBasis}</div>` : ""}
               </div>
 
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
                   <span class="text-slate-300 font-medium">Daily Living Care (ADL) <span class="text-slate-500 font-normal">(${tLtc.stepDownYear})</span></span>
-                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(ltcEff)}/mo</strong> <span class="text-slate-400">/ ${fmt0(tLtc.targetSgd)}/mo need</span></span>
+                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(ltcEff)}/mo</strong> <span class="text-slate-400">/ ${fmt0(tLtc.targetSgd)}/mo benchmark</span></span>
                 </div>
                 ${twoToneBar(prof.portLtc, prof.workLtc, tLtc.targetSgd)}
+                <div class="text-[11px] text-slate-400 tabular-nums">
+                  ${ltcGap > 0 && tLtc.selfInsurable ? `<span class="text-emerald-400/90 font-medium">${fmt0(ltcGap)}/mo self-insured</span> • ` : ""}${tLtc.targetBasis || "100% MediSave-funded"}
+                </div>
               </div>
             </div>
           </div>
@@ -1903,7 +1948,7 @@ function renderInsuranceTab(wb) {
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Payout Terms (${disPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
                 ${disPols.map(p => `<div><strong class="text-slate-200">${p.name}</strong> (${p.layer}) — ${p.coverage}</div>`).join("")}
-                ${tDis.rationale ? `<div class="pt-1"><strong>Income Replacement:</strong> ${tDis.rationale}</div>` : ""}
+                ${tDis.rationale ? `<div class="pt-1"><strong>Working-Age Income:</strong> ${tDis.rationale}</div>` : ""}
                 ${tLtc.rationale ? `<div><strong>Daily Living Care:</strong> ${tLtc.rationale}</div>` : ""}
               </div>
             </details>
@@ -1925,20 +1970,31 @@ function renderInsuranceTab(wb) {
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
                   <span class="text-slate-300 font-medium">Lump-Sum Payout <span class="text-slate-500 font-normal">(Term to ${tDth.stepDownYear})</span></span>
-                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(dthEff)}</strong> <span class="text-slate-400">/ ${fmt0(tDth.targetSgd)} need</span></span>
+                  <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(dthEff)}</strong> <span class="text-slate-400">/ ${fmt0(tDth.targetSgd)} target</span></span>
                 </div>
                 ${twoToneBar(prof.portDeath, prof.workDeath, tDth.targetSgd)}
                 <div class="text-[11px] text-slate-400 tabular-nums">
-                  ${fmt0(prof.portDeath)} portable${!insPortableOnly && prof.workDeath > 0 ? ` + ${fmt0(prof.workDeath)} employer group life` : ""}
+                  <span class="text-emerald-400">●</span> ${fmt0(prof.portDeath)} portable${!insPortableOnly && prof.workDeath > 0 ? ` · <span class="text-sky-400">●</span> +${fmt0(prof.workDeath)} employer group life` : ""}
                 </div>
+                ${tDth.targetBasis ? `<div class="text-[11px] text-slate-500">Target basis: ${tDth.targetBasis}</div>` : ""}
               </div>
 
-              ${mortShare > 0 ? `
-              <div class="px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 tabular-nums">
-                <span class="text-slate-400">Mortgage Share Stress-Test (${fmt0(mortShare)})</span>
-                <span class="font-semibold ${mortSurplus >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
-                  ${mortSurplus >= 0 ? `Clears loan + ${fmt0(mortSurplus)} portable buffer` : `Shortfall: ${fmt0(Math.abs(mortSurplus))}`}
-                </span>
+              ${(mortShare > 0 || liquidBufferSgd > 0) ? `
+              <div class="rounded-lg bg-slate-950/80 border border-slate-800/80 divide-y divide-slate-800/70 tabular-nums">
+                ${mortShare > 0 ? `
+                <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2">
+                  <span class="text-slate-400">1. Clear 50% Mortgage Share</span>
+                  <span class="font-semibold ${mortSurplus >= 0 ? 'text-emerald-400' : 'text-rose-400'}">-${fmt0(mortShare)} <span class="font-normal text-[11px]">${mortSurplus >= 0 ? "(✅ Portable clears)" : "(⚠️ Shortfall)"}</span></span>
+                </div>
+                <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2">
+                  <span class="text-slate-400">2. Net Insurance Left for Family</span>
+                  <span class="font-semibold ${netFamilyIns >= 0 ? 'text-slate-100' : 'text-rose-400'}">${netFamilyIns >= 0 ? "+" : ""}${fmt0(netFamilyIns)}${!insPortableOnly && prof.workDeath > 0 && mortSurplus >= 0 ? ` <span class="text-slate-400 font-normal text-[11px]">(${fmt0(mortSurplus)} portable)</span>` : ""}</span>
+                </div>` : ""}
+                ${liquidBufferSgd > 0 ? `
+                <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 bg-slate-900/40">
+                  <span class="text-slate-400">${mortShare > 0 ? "3." : "1."} Plus Estate Liquid Net Worth</span>
+                  <span class="font-semibold text-emerald-400">+${fmt0(liquidBufferSgd)} <span class="text-slate-400 font-normal text-[11px]">(unlocked on death)</span></span>
+                </div>` : ""}
               </div>` : ""}
             </div>
           </div>
@@ -1983,19 +2039,26 @@ function renderInsuranceTab(wb) {
         return `<span class="text-emerald-400 font-semibold">✅ ${prof.portHosp || "Covered"}</span>`;
       }
       if (scenarioKey === "ci") {
-        const eTgt = (prof.tgts.eci && prof.tgts.eci.targetSgd) || 0;
+        const eTgtObj = prof.tgts.eci || {};
+        const eTgt = eTgtObj.targetSgd || 0;
         const lTgt = (prof.tgts.lci && prof.tgts.lci.targetSgd) || 0;
         const eHave = prof.portEci + (insPortableOnly ? 0 : prof.workEci);
         const lHave = prof.portLci + (insPortableOnly ? 0 : prof.workLci);
-        const ok = eHave >= eTgt && lHave >= lTgt;
-        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums whitespace-nowrap">${ok ? '✅' : '⚠️'} ${fmt0(eHave)} Early / ${fmt0(lHave)} Severe</span>`;
+        const ok = (eTgt <= 0 || eHave >= eTgt) && lHave >= lTgt;
+        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums whitespace-nowrap">${ok ? '✅' : '⚠️'} ${fmt0(lHave)} Severe</span>
+                <div class="text-[11px] text-slate-400 tabular-nums">${eTgt <= 0 && eTgtObj.selfInsurable ? (eHave > 0 ? `Early: Self-Insured (+${fmt0(eHave)})` : "Early: Self-Insured") : `Early: ${fmt0(eHave)}`}</div>`;
       }
       if (scenarioKey === "dis") {
-        const dTgt = (prof.tgts.disability && prof.tgts.disability.targetSgd) || 0;
-        const dHave = prof.portDis + (insPortableOnly ? 0 : prof.workDis);
+        const dTgtObj = prof.tgts.disability || {};
+        const dTgt = dTgtObj.targetSgd || 0;
+        const rawWork = insPortableOnly ? 0 : prof.workDis;
+        const capSgd = dTgtObj.combinedCapSgd || 0;
+        const rawTotal = prof.portDis + rawWork;
+        const capped = !insPortableOnly && capSgd > 0 && rawTotal > capSgd;
+        const dHave = capped ? capSgd : rawTotal;
         const ok = dHave >= dTgt;
-        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums whitespace-nowrap">${ok ? '✅' : '⚠️'} ${fmt0(prof.portDis)}/mo${!insPortableOnly && prof.workDis > 0 ? ` (+${fmt0(prof.workDis)} work)` : ""}</span>
-                <div class="text-[11px] text-slate-400 tabular-nums">Daily Care: ${fmt0(prof.portLtc)}/mo</div>`;
+        return `<span class="${ok ? 'text-emerald-400' : 'text-rose-400'} font-semibold tabular-nums whitespace-nowrap">${ok ? '✅' : '⚠️'} ${fmt0(dHave)}/mo${capped ? " (capped)" : ""}</span>
+                <div class="text-[11px] text-slate-400 tabular-nums">${fmt0(prof.portDis)}/mo port • Care ${fmt0(prof.portLtc)}/mo</div>`;
       }
       const dthTgt = (prof.tgts.death && prof.tgts.death.targetSgd) || 0;
       const dthHave = prof.portDeath + (insPortableOnly ? 0 : prof.workDeath);
