@@ -97,6 +97,7 @@ let PAYLOAD = null;
 let selectedScope = "personal"; // "personal" | "household"
 let activeTab = "exp";          // "exp" | "cards" | "nw" | "ins" | "docs"
 let activeCardView = "tap";     // "tap" | "lab"
+let activeTapMode = "solo";     // "solo" | "joint"
 let cardPortfolioFilter = "ALL";// "ALL" | "ACTION" | "CORE" | "BENCH"
 let activePeriod = "ALL";       // "ALL" | "YYYY" | "YYYY-MM"
 let activePool = "ALL";         // "ALL" | "Joint" | owner pool
@@ -108,13 +109,16 @@ const fmt0 = v => `${Number(v || 0) < 0 ? "-" : ""}S$${Math.abs(Number(v || 0)).
 
 function badge(text) {
   const s = String(text || "");
-  if (s.includes("CUT") || s.includes("Cancel") || s.includes("Over") || s.includes("Cut") || s.includes("Waive") || s.includes("WAIVE") || s.includes("FULL")) {
+  if (s.includes("Cut at Renewal") || s.includes("Same-Bank")) {
+    return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 whitespace-nowrap">${s}</span>`;
+  }
+  if (s.includes("CUT") || s.includes("Cancel") || s.includes("Over") || s.includes("Cut") || s.includes("Waive") || s.includes("WAIVE") || s.includes("FULL") || s.includes("Avoid")) {
     return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 whitespace-nowrap">${s}</span>`;
   }
-  if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core")) {
+  if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core") || s.includes("Sweet Spot") || s.includes("Best Non-KF") || s.includes("Best 2-Pax")) {
     return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 whitespace-nowrap">${s}</span>`;
   }
-  if (s.includes("Tactical") || s.includes("Max Value") || s.includes("Balanced") || s.includes("Joint")) {
+  if (s.includes("Tactical") || s.includes("Max Value") || s.includes("Balanced") || s.includes("Joint") || s.includes("Primary Goal") || s.includes("Partner Arbitrage") || s.includes("Pay Cash")) {
     return `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 whitespace-nowrap">${s}</span>`;
   }
   if (s === "Idle" || s.includes("BENCH") || s.includes("Bench")) {
@@ -842,29 +846,48 @@ function renderCardsTab(wb) {
     if (fb && fb.cards) Object.assign(latestByCard, fb.cards);
   }
 
-  // Parse card rules & statement rewards (__REWARD__)
+  // Parse card rules, statement rewards (__REWARD__), config Tap Guide (__TAP__), and redemption targets (__MILEMETA__)
   const rawCards = (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__"));
   const ruleByName = Object.fromEntries(rawCards.map(r => [r.shortName, r]));
 
   const rewardRows = (wb.cardRules || []).filter(r => r.shortName === "__REWARD__").map(r => {
-    const expDate = parseFlexDate_(r.deadline);
-    const expDays = daysUntil_(expDate);
+    const expStr = String(r.deadline || "N/A").trim();
+    const isVerifiedZero = /^stmt:\s*0\s*exp/i.test(expStr);
+    const isInferredRule = /^rule:/i.test(expStr);
+    const expDate = (isVerifiedZero || isInferredRule) ? null : parseFlexDate_(expStr);
+    const expDays = expDate ? daysUntil_(expDate) : null;
+    const expStatus = isVerifiedZero ? "verified_zero" : (isInferredRule ? "inferred" : (expDate ? "verified_exp" : "none"));
     return {
       program: r.fullName,
       bank: r.bank,
       unit: r.rewardType,
+      rateHint: r.bonusRate || "",
       balance: Number(r.minSpend || 0),
       earned: Number(r.annualFee || 0),
       kfMiles: Number(r.cap || 0),
-      expiry: r.deadline || "N/A",
+      expiry: expStr,
       expDays,
+      expStatus,
       month: r.verdict || "",
       note: r.rule || ""
     };
   });
 
+  const mileTargets = (wb.cardRules || []).filter(r => r.shortName === "__MILEMETA__").map(r => ({
+    id: r.fullName,
+    program: r.bank,
+    route: r.last4,
+    cabin: r.rewardType,
+    targetCpm: r.bonusRate,
+    milesReq: Number(r.minSpend || 0),
+    banks: r.deadline || "",
+    verdict: r.verdict || "",
+    note: r.rule || ""
+  }));
+
   const mileVal = Number(wb.mileVal || 0.0125);
   const totalKfMiles = rewardRows.reduce((s, r) => s + r.kfMiles, 0);
+  const transferableKfMiles = rewardRows.reduce((s, r) => s + (r.kfMiles >= 10000 ? Math.floor(r.kfMiles / 10000) * 10000 : 0), 0);
   const milesValueSgd = totalKfMiles * mileVal;
   const totalCashbackSgd = rewardRows.filter(r => r.unit.toLowerCase().includes("cash")).reduce((s, r) => s + r.balance, 0);
 
@@ -881,38 +904,39 @@ function renderCardsTab(wb) {
   });
   const leaks = Object.values(leakGroups).sort((a, b) => b.total - a.total);
 
-  // Build portfolio rows & urgent action queue
+  // Build portfolio rows & urgent action queue (separate Waive & Cut from Cut at Renewal Same-Bank)
   const portfolioRows = rawCards.map(r => {
     const dObj = parseFlexDate_(r.deadline);
     const days = daysUntil_(dObj);
     const vUp = String(r.verdict || "").toUpperCase();
-    const isCut = vUp.includes("CUT") || vUp.includes("WAIVE") || vUp.includes("CANCEL");
+    const isCutAtRenewal = vUp.includes("CUT AT RENEWAL") || vUp.includes("SAME-BANK");
+    const isWaiveAndCut = !isCutAtRenewal && (vUp.includes("CUT") || vUp.includes("WAIVE") || vUp.includes("CANCEL"));
     const isUrgentFee = Number(r.annualFee || 0) > 0 && days !== null && days >= -45 && days <= 45;
-    const group = (isCut || isUrgentFee)
+    const group = (isWaiveAndCut || isUrgentFee)
       ? "ACTION"
-      : (vUp.includes("BENCH") ? "BENCH" : "CORE");
-    return { ...r, ytd: ytdByCard[r.shortName] || 0, feeDays: days, isCut, isUrgentFee, group };
+      : ((isCutAtRenewal || vUp.includes("BENCH")) ? "BENCH" : "CORE");
+    return { ...r, ytd: ytdByCard[r.shortName] || 0, feeDays: days, isCutAtRenewal, isWaiveAndCut, isUrgentFee, group };
   }).sort((a, b) => (a.group === "ACTION" ? -1 : 1) - (b.group === "ACTION" ? -1 : 1) || b.ytd - a.ytd);
 
   const urgentItems = [];
   rewardRows.forEach(r => {
-    if (r.expDays !== null && r.expDays <= 90 && r.balance > 0) {
-      const val = r.kfMiles > 0 ? `${r.kfMiles.toLocaleString("en-SG")} mi (~${fmt0(r.kfMiles * mileVal)})` : fmt(r.balance);
+    if (r.expStatus === "verified_exp" && r.expDays !== null && r.expDays <= 90 && r.balance > 0) {
+      const val = r.kfMiles > 0 ? `${r.kfMiles.toLocaleString("en-SG")} KF mi (~${fmt0(r.kfMiles * mileVal)})` : fmt(r.balance);
       urgentItems.push({
         tone: r.expDays <= 30 ? "rose" : "amber",
         tag: r.expDays < 0 ? "EXPIRED?" : `Expires in ${r.expDays}d`,
         title: `${r.program} — ${val}`,
-        detail: `Deadline ${r.expiry}. Check bank app for expiring tranche & convert/redeem.`
+        detail: `${r.note || `Statement expiry ${r.expiry}`}. Convert or redeem before deadline.`
       });
     }
   });
   portfolioRows.forEach(c => {
-    if (c.isCut || c.isUrgentFee) {
+    if (c.isWaiveAndCut || c.isUrgentFee) {
       const dlTag = c.feeDays !== null
         ? (c.feeDays < 0 ? `Overdue ${Math.abs(c.feeDays)}d` : `Due in ${c.feeDays}d`)
         : c.verdict;
       urgentItems.push({
-        tone: c.isCut || (c.feeDays !== null && c.feeDays <= 14) ? "rose" : "amber",
+        tone: c.isWaiveAndCut || (c.feeDays !== null && c.feeDays <= 14) ? "rose" : "amber",
         tag: dlTag,
         title: `${c.shortName}${c.last4 ? ` (${c.last4})` : ""} — ${fmt(c.annualFee)} fee`,
         detail: c.rule
@@ -925,7 +949,7 @@ function renderCardsTab(wb) {
 
   // Toggle bar (sticky top of Cards tab)
   const toggleBar = `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-1.5 flex items-center justify-between gap-2">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-1.5 flex flex-wrap items-center justify-between gap-2">
       <div class="grid grid-cols-2 gap-1 w-full sm:w-auto sm:inline-flex">
         <button onclick="activeCardView='tap';renderApp()" class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 ${activeCardView==='tap' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'}">
           <span>📱 Tap Guide</span>
@@ -935,71 +959,61 @@ function renderCardsTab(wb) {
           ${labBadgeCount > 0 ? `<span class="px-1.5 py-0.2 rounded-full text-[10px] font-bold ${activeCardView==='lab' ? 'bg-rose-500 text-white' : 'bg-rose-500/20 text-rose-400'}">${labBadgeCount}</span>` : ""}
         </button>
       </div>
-      <span class="hidden sm:inline text-xs text-slate-400 pr-2 tabular-nums">Latest stmt: <strong class="text-slate-200">${latestMonth}</strong> • Miles @ <strong class="text-slate-200">${(mileVal*100).toFixed(2)}¢</strong></span>
+      ${activeCardView === "tap" ? `
+      <div class="inline-flex bg-slate-950 border border-slate-800 rounded-lg p-0.5 gap-0.5 text-[11px] w-full sm:w-auto justify-center">
+        <button onclick="activeTapMode='solo';renderApp()" class="flex-1 sm:flex-none px-2.5 py-1 rounded-md font-semibold transition ${activeTapMode==='solo' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}">👤 Solo</button>
+        <button onclick="activeTapMode='joint';renderApp()" class="flex-1 sm:flex-none px-2.5 py-1 rounded-md font-semibold transition ${activeTapMode==='joint' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-slate-200'}">🏠 Joint (3-Card + Bench)</button>
+      </div>` : `<span class="hidden sm:inline text-xs text-slate-400 pr-2 tabular-nums">Latest stmt: <strong class="text-slate-200">${latestMonth}</strong> • Miles @ <strong class="text-slate-200">${(mileVal*100).toFixed(2)}¢</strong></span>`}
     </div>`;
 
-  /* VIEW A: 📱 TAP GUIDE (3-second mobile cashier scan, data-driven) */
+  /* VIEW A: 📱 TAP GUIDE (Config-driven from __TAP__ + Solo / Joint 3-Card switcher) */
   if (activeCardView === "tap") {
     const capOf = (name, fb) => (ruleByName[name] && ruleByName[name].cap) ? Number(ruleByName[name].cap) : fb;
     const last4Of = name => (ruleByName[name] && ruleByName[name].last4) ? ruleByName[name].last4 : "";
     const rateOf = (name, fb) => (ruleByName[name] && ruleByName[name].bonusRate) ? ruleByName[name].bonusRate : fb;
 
-    const tapItems = [
-      {
-        icon: "🍽️", label: "Dining & Flights/Hotels", card: "UOB Lady's",
-        rate: rateOf("UOB Lady's", "4.0 mpd"), fallback: "HSBC Rev / Maybank XL",
-        subBars: [
-          { name: "Dining", spent: ladysSub.dining, cap: 750 },
-          { name: "Travel", spent: ladysSub.travel, cap: 750 }
-        ],
-        tip: "Strict S$750/mo per category (Dining + Travel). S$0 min spend."
-      },
-      {
-        icon: "📱", label: "Apple / Google Pay & Online", card: "UOB Pref Visa",
-        rate: rateOf("UOB Pref Visa", "4.0 mpd"), cap: capOf("UOB Pref Visa", 1110),
-        fallback: "HSBC Rev / Prvi Miles",
-        tip: "S$600 contactless + S$600 online (max S$1,110/mo). Avoid <S$5 SimplyGo (S$5 rounding)."
-      },
-      {
-        icon: "🛒", label: "SimplyGo, Groceries & Online", card: "Citi SMRT",
-        rate: rateOf("Citi SMRT", "5.0%"), cap: capOf("Citi SMRT", 1000),
-        minSpend: 500, fallback: "Maybank XL / UOB Pref",
-        tip: "Best for SimplyGo MRT/Bus (S$1 rounding), supermarkets & Grab rides (min S$500/mo, S$12k/yr)."
-      },
-      {
-        icon: "💳", label: "High-Cap Dining, Shop & Travel", card: "Maybank XL CB",
-        rate: rateOf("Maybank XL CB", "5.0%"), cap: capOf("Maybank XL CB", 1600),
-        minSpend: 500, fallback: "HSBC Rev / Prvi Miles",
-        tip: "High S$1,600/mo cap at 5% cashback (min S$500/cal mo; supp card spend counts)."
-      },
-      {
-        icon: "🛍️", label: "Online, Grab, Tada & Amaze", card: "Citi Rewards",
-        rate: rateOf("Citi Rewards", "4.0 mpd"), cap: capOf("Citi Rewards", 1000),
-        fallback: "HSBC Rev / Prvi Miles",
-        tip: "S$1,000/mo online & Amaze (excl. Travel/SimplyGo). S$1 rounding."
-      },
-      {
-        icon: "⚡", label: "Contactless / Online / Direct Travel", card: "HSBC Rev",
-        rate: rateOf("HSBC Rev", "4.0 mpd"), cap: capOf("HSBC Rev", 1000),
-        fallback: "UOB Prvi Miles",
-        tip: "Upgraded Apr 2026: permanent 4 mpd contactless/online/direct travel (excl. OTAs), S$0 fee."
-      },
-      {
-        icon: "🎯", label: "One-Off Bench (S$1k–1.2k / FCY)", card: "UOB Visa Sig",
-        rate: rateOf("UOB Visa Sig", "4.0 mpd"), cap: capOf("UOB Visa Sig", 1200),
-        minSpend: 1000, fallback: "UOB Prvi Miles",
-        tip: "Pull off bench only for planned S$1,000–S$1,200 contactless (reno) or overseas FCY spend."
-      },
-      {
-        icon: "🏠", label: "Big-Ticket Overflow & Uncapped", card: "UOB Prvi Miles",
-        rate: rateOf("UOB Prvi Miles", "1.4 mpd"), cap: null,
-        fallback: "MariBank (overseas FX)",
-        tip: "Uncapped 1.4 mpd local (1.75% @ 1.25¢) for renovation/appliance overflow past 4 mpd caps."
-      }
-    ].filter(g => !rawCards.length || ruleByName[g.card]);
+    // sync_sheets encodes verdict as "modes|backup" where modes itself may use "|" (e.g. "solo|joint|Backup")
+    const parsedTapItems = (wb.cardRules || []).filter(r => r.shortName === "__TAP__").map(r => {
+      const parts = String(r.verdict || "solo|").split("|");
+      const backup = parts.length > 1 ? parts[parts.length - 1] : "";
+      const modes = parts.length > 1 ? parts.slice(0, -1).filter(Boolean) : ["solo"];
+      const [subCatsStr = "", tip = ""] = String(r.rule || "").split("||");
+      const capNum = Number(r.minSpend || 0);
+      const primary = r.rewardType || "";
+      const ruleObj = ruleByName[primary];
+      return {
+        id: r.fullName,
+        icon: r.last4 || "💳",
+        label: r.bank || "",
+        card: primary,
+        rate: r.bonusRate || rateOf(primary, ""),
+        cap: capNum > 0 ? capNum : null,
+        capLabel: r.deadline || "",
+        minSpend: ruleObj ? Number(ruleObj.minSpend || 0) : 0,
+        fallback: backup || "Overflow card",
+        modes,
+        subCats: subCatsStr,
+        tip: tip || ""
+      };
+    });
+
+    const fallbackTapItems = [
+      { icon: "🍽️", label: "Dining & Restaurants", card: "UOB Lady's", rate: rateOf("UOB Lady's", "4.0 mpd"), cap: 750, capLabel: "S$750 Dining sub-cap", minSpend: 0, fallback: "UOB Pref Visa / HSBC Rev", modes: ["solo"], subCats: "Dining", tip: "Strict S$750/mo per category (Dining + Travel). S$0 min spend." },
+      { icon: "📱", label: "Contactless Apple/Google Pay", card: "UOB Pref Visa", rate: rateOf("UOB Pref Visa", "4.0 mpd"), cap: capOf("UOB Pref Visa", 1110), capLabel: "S$600 tap + S$600 online", minSpend: 0, fallback: "HSBC Rev", modes: ["solo", "joint"], subCats: "", tip: "S$600 contactless + S$600 online (max S$1,110/mo). Mind S$5 rounding." },
+      { icon: "🚇", label: "SimplyGo MRT/Bus & Groceries", card: "Citi SMRT", rate: rateOf("Citi SMRT", "5.0%"), cap: capOf("Citi SMRT", 1000), capLabel: "S$12k/yr (min S$500/mo)", minSpend: 500, fallback: "Maybank XL CB", modes: ["solo", "joint"], subCats: "Public Transit", tip: "5% SimplyGo, Groceries & Online (min S$500/mo)." },
+      { icon: "💳", label: "High-Cap Dining, Shop & Lifestyle", card: "Maybank XL CB", rate: rateOf("Maybank XL CB", "5.0%"), cap: capOf("Maybank XL CB", 1600), capLabel: "S$1,600/mo (min S$500)", minSpend: 500, fallback: "UOB Pref Visa", modes: ["joint"], subCats: "", tip: "5% up to S$1,600/mo (min S$500/cal mo; supp counts)." }
+    ];
+
+    const allTap = parsedTapItems.length ? parsedTapItems : fallbackTapItems;
+    const primaryTap = activeTapMode === "joint"
+      ? allTap.filter(g => g.modes.includes("joint"))
+      : allTap.filter(g => g.modes.includes("solo"));
+    const benchTap = activeTapMode === "joint"
+      ? allTap.filter(g => g.modes.includes("one_off") && !g.modes.includes("joint"))
+      : [];
 
     const renderBar = (spent, cap, label) => {
-      const rem = cap - spent;
+      const rem = Math.max(0, cap - spent);
       const pct = Math.min(100, (spent / cap) * 100);
       const full = spent >= cap * 0.95;
       return `
@@ -1014,59 +1028,78 @@ function renderCardsTab(wb) {
         </div>`;
     };
 
+    const renderTapCard = g => {
+      let spent = Number(latestByCard[g.card] || 0);
+      if (g.card === "UOB Lady's" && g.subCats) {
+        if (g.subCats.includes("Travel")) spent = ladysSub.travel;
+        else if (g.subCats.includes("Dining")) spent = ladysSub.dining;
+      }
+      const l4 = last4Of(g.card);
+      let full = false;
+      let pillText = "Uncapped ✓";
+      if (g.cap) {
+        full = spent >= g.cap * 0.95;
+        const rem = Math.max(0, g.cap - spent);
+        pillText = full ? `FULL → ${g.fallback.split("/")[0].trim()}` : `GOOD (${fmt0(rem)} left)`;
+      }
+      return `
+        <div class="bg-slate-900 border ${full ? 'border-rose-500/50' : 'border-slate-800'} rounded-xl p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-lg shrink-0">${g.icon}</span>
+              <div class="min-w-0">
+                <div class="text-[11px] text-slate-400 truncate">${g.label}</div>
+                <div class="text-sm font-bold text-slate-100 truncate">${g.card} <span class="text-slate-400 font-normal text-[11px] whitespace-nowrap">(${l4 ? l4 + " • " : ""}${g.rate})</span></div>
+              </div>
+            </div>
+            ${badge(pillText)}
+          </div>
+          ${g.cap ? renderBar(spent, g.cap, g.minSpend ? `Min ${fmt0(g.minSpend)}` : (g.capLabel || "")) : `<div class="text-[11px] text-slate-400">${g.capLabel || "Uncapped"}</div>`}
+          <details class="text-[11px] text-slate-400">
+            <summary class="cursor-pointer hover:text-slate-200 select-none">Rule &amp; fallback (${g.fallback})</summary>
+            <p class="mt-1 text-slate-300 leading-relaxed">${g.tip}</p>
+          </details>
+        </div>`;
+    };
+
     return `
       ${toggleBar}
       <div class="flex items-center justify-between px-1 text-[11px] text-slate-400">
-        <span>Closed-statement gauges (<strong>${latestMonth}</strong>) • Tap any card for rules</span>
+        <span>${activeTapMode === "joint" ? "🏠 Joint 3-Card Everyday Wallet" : "👤 Solo Tap Routing"} • Gauges from <strong>${latestMonth}</strong></span>
         ${urgentItems.length ? `<button onclick="activeCardView='lab';renderApp()" class="text-rose-400 font-semibold hover:underline">${urgentItems.length} urgent alert${urgentItems.length>1?'s':''} →</button>` : ""}
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        ${tapItems.map(g => {
-          const spent = Number(latestByCard[g.card] || 0);
-          const l4 = last4Of(g.card);
-          let full = false;
-          let pillText = "Uncapped ✓";
-          if (g.subBars) {
-            const anyFull = g.subBars.some(sb => sb.spent >= sb.cap * 0.95);
-            const minRem = Math.min(...g.subBars.map(sb => Math.max(0, sb.cap - sb.spent)));
-            full = anyFull;
-            pillText = anyFull ? `FULL → ${g.fallback.split("/")[0].trim()}` : `GOOD (${fmt0(minRem)}+ left)`;
-          } else if (g.cap) {
-            full = spent >= g.cap * 0.95;
-            const rem = Math.max(0, g.cap - spent);
-            pillText = full ? `FULL → ${g.fallback.split("/")[0].trim()}` : `GOOD (${fmt0(rem)} left)`;
-          }
-          return `
-            <div class="bg-slate-900 border ${full ? 'border-rose-500/50' : 'border-slate-800'} rounded-xl p-3 space-y-2">
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="text-lg shrink-0">${g.icon}</span>
-                  <div class="min-w-0">
-                    <div class="text-[11px] text-slate-400 truncate">${g.label}</div>
-                    <div class="text-sm font-bold text-slate-100 truncate">${g.card} <span class="text-slate-400 font-normal text-[11px] whitespace-nowrap">(${l4 ? l4 + " • " : ""}${g.rate})</span></div>
-                  </div>
-                </div>
-                ${badge(pillText)}
-              </div>
-              ${g.subBars
-                ? `<div class="grid grid-cols-2 gap-2">${g.subBars.map(sb => renderBar(sb.spent, sb.cap, sb.name)).join("")}</div>`
-                : (g.cap ? renderBar(spent, g.cap, g.minSpend ? `Min ${fmt0(g.minSpend)}` : "") : "")}
-              <details class="text-[11px] text-slate-400">
-                <summary class="cursor-pointer hover:text-slate-200 select-none">Rule &amp; fallback (${g.fallback})</summary>
-                <p class="mt-1 text-slate-300 leading-relaxed">${g.tip}</p>
-              </details>
-            </div>`;
-        }).join("")}
-      </div>`;
+        ${primaryTap.map(renderTapCard).join("")}
+      </div>
+      ${benchTap.length ? `
+      <details class="bg-slate-900/60 border border-slate-800 rounded-xl p-3 space-y-2">
+        <summary class="cursor-pointer text-xs font-semibold text-cyan-300 select-none">🪑 One-Off Big Spend Bench (${benchTap.length} cards — Travel, Overseas FX, Renovation &amp; Tax)</summary>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2">
+          ${benchTap.map(renderTapCard).join("")}
+        </div>
+      </details>` : ""}`;
   }
 
-  /* VIEW B: 🧪 CARD LAB (Action Required + KPIs + Mobile-Ready Wallet & Portfolio) */
+  /* VIEW B: 🧪 CARD LAB (Action Required + KPIs + Mobile-Ready Wallet, Redemption Sweet Spots & Portfolio) */
   const filteredPortfolio = portfolioRows.filter(c => cardPortfolioFilter === "ALL" || c.group === cardPortfolioFilter);
   const counts = {
     ALL: portfolioRows.length,
     ACTION: portfolioRows.filter(c => c.group === "ACTION").length,
     CORE: portfolioRows.filter(c => c.group === "CORE").length,
     BENCH: portfolioRows.filter(c => c.group === "BENCH").length
+  };
+
+  const renderExpiryBadge = r => {
+    if (r.expStatus === "verified_zero") {
+      return `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 whitespace-nowrap">✅ ${r.expiry}</span>`;
+    }
+    if (r.expStatus === "verified_exp" && r.expDays !== null && r.expDays <= 90) {
+      return `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${r.expDays <= 30 ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300'} whitespace-nowrap">🚨 Exp ${r.expiry} (${r.expDays}d)</span>`;
+    }
+    if (r.expStatus === "inferred") {
+      return `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-500/15 text-sky-300 whitespace-nowrap">ℹ️ ${r.expiry}</span>`;
+    }
+    return `<span class="text-[11px] text-slate-400 whitespace-nowrap">${r.expiry}</span>`;
   };
 
   return `
@@ -1076,7 +1109,7 @@ function renderCardsTab(wb) {
     <div class="bg-slate-900 border border-rose-500/40 rounded-xl p-3.5 space-y-2">
       <div class="flex items-center justify-between gap-2">
         <h2 class="text-xs sm:text-sm font-bold text-rose-300">🚨 Action Required (${urgentItems.length})</h2>
-        <span class="text-[11px] text-slate-400 tabular-nums">Expiries ≤90d &amp; Fee Waivers ±45d</span>
+        <span class="text-[11px] text-slate-400 tabular-nums">Verified Expiries ≤90d &amp; Waive/Cut ±45d</span>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
         ${urgentItems.map(u => `
@@ -1092,9 +1125,9 @@ function renderCardsTab(wb) {
 
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-3.5">
-        <div class="text-[11px] text-slate-400 uppercase">Statement Miles Pool</div>
-        <div class="text-xl sm:text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} mi</div>
-        <div class="text-[11px] text-slate-400 mt-0.5">≈ ${fmt0(milesValueSgd)} @ ${(mileVal*100).toFixed(2)}¢/mi</div>
+        <div class="text-[11px] text-slate-400 uppercase">KrisFlyer Miles Pool</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} KF mi</div>
+        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums"><strong class="text-slate-200">${transferableKfMiles.toLocaleString("en-SG")}</strong> ready (10k blocks) • ≈ ${fmt0(milesValueSgd)}</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-3.5">
         <div class="text-[11px] text-slate-400 uppercase">Cashback &amp; Bonus Int.</div>
@@ -1109,7 +1142,7 @@ function renderCardsTab(wb) {
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
         <div class="text-[11px] text-slate-400 uppercase">Annual Fee Exposure</div>
         <div class="text-xl sm:text-2xl font-bold mt-1 text-rose-400 tabular-nums">${fmt0(totalAnnualFeeExposure)}/yr</div>
-        <div class="text-[11px] text-slate-400 mt-0.5">${counts.ACTION} card${counts.ACTION!==1?'s':''} need waive/cut • ${leaks.length} leak groups</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">${counts.ACTION} urgent waive/cut • ${leaks.length} leak groups</div>
       </div>
     </div>
 
@@ -1117,7 +1150,7 @@ function renderCardsTab(wb) {
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-sm font-semibold">🏆 Points, Miles &amp; Cashback Wallet</h2>
-        <span class="text-[11px] text-slate-400">UOB 1 UNI$ = 2 mi • Citi/HSBC 2.5 pts = 1 mi</span>
+        <span class="text-[11px] text-slate-400">UOB 1:2 KF/Asia • Citi 2.5:1 • HSBC 3:1 KF (2.5:1 Asia/Avios)</span>
       </div>
       <!-- Desktop Table -->
       <div class="hidden md:block overflow-x-auto">
@@ -1127,10 +1160,9 @@ function renderCardsTab(wb) {
               <th class="text-left py-2 pr-2">Program</th>
               <th class="text-left py-2 pr-2">As Of</th>
               <th class="text-right py-2 px-2">Balance</th>
-              <th class="text-right py-2 px-2">Earned</th>
-              <th class="text-right py-2 px-2">KrisFlyer</th>
+              <th class="text-right py-2 px-2">KrisFlyer Equiv.</th>
               <th class="text-right py-2 px-2">Est. Value</th>
-              <th class="text-left py-2 pl-2">Expiry / Notes</th>
+              <th class="text-left py-2 pl-2">Expiry Provenance &amp; Transferability</th>
             </tr>
           </thead>
           <tbody>
@@ -1138,17 +1170,17 @@ function renderCardsTab(wb) {
               const isCash = r.unit.toLowerCase().includes("cash");
               const valSgd = isCash ? r.balance : r.kfMiles * mileVal;
               const balDisp = isCash ? fmt(r.balance) : `${r.balance.toLocaleString("en-SG")} ${r.unit}`;
-              const earnDisp = isCash ? `+${fmt(r.earned)}` : `+${r.earned.toLocaleString("en-SG")}`;
-              const expCls = r.expDays !== null && r.expDays <= 30 ? "text-rose-400 font-bold" : (r.expDays !== null && r.expDays <= 90 ? "text-amber-300 font-semibold" : "text-slate-400");
               return `
                 <tr class="border-b border-slate-800/60">
                   <td class="py-2 pr-2 font-semibold whitespace-nowrap">${r.program}</td>
                   <td class="py-2 pr-2 text-slate-400 tabular-nums">${r.month}</td>
                   <td class="py-2 px-2 text-right font-semibold tabular-nums">${balDisp}</td>
-                  <td class="py-2 px-2 text-right text-emerald-400 tabular-nums">${earnDisp}</td>
-                  <td class="py-2 px-2 text-right tabular-nums">${r.kfMiles > 0 ? r.kfMiles.toLocaleString("en-SG") + " mi" : "—"}</td>
-                  <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(valSgd)}</td>
-                  <td class="py-2 pl-2 ${expCls}">${r.expiry}${r.expDays !== null && r.expDays <= 90 ? ` (${r.expDays}d!)` : ""}</td>
+                  <td class="py-2 px-2 text-right font-bold text-amber-300 tabular-nums">${r.kfMiles > 0 ? r.kfMiles.toLocaleString("en-SG") + " KF mi" : "—"}</td>
+                  <td class="py-2 px-2 text-right font-semibold text-emerald-400 tabular-nums">${fmt(valSgd)}</td>
+                  <td class="py-2 pl-2 space-y-0.5">
+                    <div>${renderExpiryBadge(r)}</div>
+                    ${r.note ? `<div class="text-[11px] text-slate-400">${r.note}</div>` : ""}
+                  </td>
                 </tr>`;
             }).join("")}
           </tbody>
@@ -1159,23 +1191,77 @@ function renderCardsTab(wb) {
         ${rewardRows.map(r => {
           const isCash = r.unit.toLowerCase().includes("cash");
           const valSgd = isCash ? r.balance : r.kfMiles * mileVal;
-          const expPill = r.expDays !== null && r.expDays <= 90
-            ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${r.expDays <= 30 ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300'}">Exp ${r.expiry} (${r.expDays}d)</span>`
-            : `<span class="text-[11px] text-slate-400">${r.expiry}</span>`;
           return `
-            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-2.5 text-xs space-y-1">
+            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-2.5 text-xs space-y-1.5">
               <div class="flex items-center justify-between gap-2">
                 <span class="font-semibold text-slate-100">${r.program}</span>
                 <span class="font-bold text-emerald-400 tabular-nums">${fmt(valSgd)}</span>
               </div>
-              <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                <span>${isCash ? fmt(r.balance) : `${r.balance.toLocaleString("en-SG")} ${r.unit} (${r.kfMiles.toLocaleString("en-SG")} mi)`}</span>
-                ${expPill}
+              <div class="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                <span class="text-slate-300">${isCash ? fmt(r.balance) : `<strong class="text-amber-300">${r.kfMiles.toLocaleString("en-SG")} KF mi</strong> <span class="text-slate-400">(${r.balance.toLocaleString("en-SG")} ${r.unit})</span>`}</span>
+                ${renderExpiryBadge(r)}
               </div>
+              ${r.note ? `<div class="text-[11px] text-slate-400 leading-snug">${r.note}</div>` : ""}
             </div>`;
         }).join("")}
       </div>
     </div>` : ""}
+
+    ${mileTargets.length ? (() => {
+      const citiHsbcAltGross = rewardRows.reduce((s, r) => {
+        const b = String(r.bank || "").toLowerCase();
+        if (b === "citi" && r.kfMiles > 0) return s + r.kfMiles;
+        if (b === "hsbc" && r.balance > 0) return s + Math.round(r.balance / 2.5);
+        return s;
+      }, 0);
+      const citiHsbcAltReady = rewardRows.reduce((s, r) => {
+        const b = String(r.bank || "").toLowerCase();
+        if (b === "citi" && r.kfMiles >= 10000) return s + Math.floor(r.kfMiles / 10000) * 10000;
+        if (b === "hsbc") {
+          const alt = Math.round(r.balance / 2.5);
+          if (alt >= 10000) return s + Math.floor(alt / 10000) * 10000;
+        }
+        return s;
+      }, 0);
+      return `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">✈️ Miles Redemption Sweet Spots &amp; Trip Triage (2 Pax)</h2>
+        <span class="text-[11px] text-slate-400 tabular-nums">KF Pool: <strong class="text-amber-300">${totalKfMiles.toLocaleString("en-SG")}</strong> (${transferableKfMiles.toLocaleString("en-SG")} ready) • Citi+HSBC Flex: <strong class="text-cyan-300">${citiHsbcAltGross.toLocaleString("en-SG")}</strong></span>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        ${mileTargets.map(m => {
+          const isFlexOnly = !String(m.banks || "").includes("UOB") && (String(m.banks || "").includes("Citi") || String(m.banks || "").includes("HSBC"));
+          const eligGross = isFlexOnly ? citiHsbcAltGross : totalKfMiles;
+          const eligReady = isFlexOnly ? citiHsbcAltReady : transferableKfMiles;
+          const pct = m.milesReq > 0 ? Math.min(100, (eligGross / m.milesReq) * 100) : 0;
+          const canBookNow = m.milesReq > 0 && eligReady >= m.milesReq;
+          const isPayCash = m.milesReq === 0 && String(m.verdict || "").toLowerCase().includes("pay cash");
+          return `
+            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3 text-xs space-y-1.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-[11px] text-sky-300 font-semibold">${m.program}</div>
+                  <div class="font-semibold text-slate-100 leading-snug">${m.route}</div>
+                </div>
+                ${badge(m.verdict)}
+              </div>
+              ${m.milesReq > 0 ? `
+              <div class="space-y-1 pt-0.5">
+                <div class="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                  <span>${eligGross.toLocaleString("en-SG")} / ${m.milesReq.toLocaleString("en-SG")} mi • ${m.cabin} (${m.targetCpm})</span>
+                  <span class="${canBookNow ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}">${canBookNow ? '✓ Bookable now' : `${pct.toFixed(0)}% of goal`}</span>
+                </div>
+                <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                  <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${canBookNow ? '#10b981' : '#f59e0b'}"></div>
+                </div>
+              </div>` : `<div class="text-[11px] ${isPayCash ? 'text-cyan-300' : 'text-rose-300'} font-medium">${m.cabin} • ${m.targetCpm}</div>`}
+              <div class="text-[11px] text-slate-400 leading-snug">${m.note} <span class="text-slate-500">(${m.banks})</span></div>
+            </div>`;
+        }).join("")}
+      </div>
+    </div>`;
+    })() : ""}
 
     ${leaks.length ? `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
