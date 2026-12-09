@@ -1495,12 +1495,18 @@ function renderTravelTab(wb) {
 
   const milesPrograms = rewardRows.filter(r => r.kfMiles > 0);
   const isAirlineRow = r => String(r.bank || "").toLowerCase() === "singapore airlines" || String(r.unit || "").toLowerCase().includes("airline");
+  const isHsbcRow = r => String(r.bank || "").toLowerCase() === "hsbc";
   const sqKfMiles = milesPrograms.filter(isAirlineRow).reduce((s, r) => s + r.kfMiles, 0);
   const cardMilesPrograms = milesPrograms.filter(r => !isAirlineRow(r));
-  const cardKfMiles = cardMilesPrograms.reduce((s, r) => s + r.kfMiles, 0);
-  const cardKfReady = cardMilesPrograms.reduce((s, r) => s + (r.kfMiles >= 10000 ? Math.floor(r.kfMiles / 10000) * 10000 : 0), 0);
-  const totalKfMiles = sqKfMiles + cardKfMiles;
-  const transferableKfMiles = sqKfMiles + cardKfReady;
+  const coreCardPrograms = cardMilesPrograms.filter(r => !isHsbcRow(r));
+  const coreCardKfMiles = coreCardPrograms.reduce((s, r) => s + r.kfMiles, 0);
+  const coreCardKfReady = coreCardPrograms.reduce((s, r) => s + (r.kfMiles >= 10000 ? Math.floor(r.kfMiles / 10000) * 10000 : 0), 0);
+  const hsbcStandbyAlt = cardMilesPrograms.filter(isHsbcRow).reduce((s, r) => s + Math.round(r.balance / 2.5), 0);
+  const hsbcStandbyKf = cardMilesPrograms.filter(isHsbcRow).reduce((s, r) => s + r.kfMiles, 0);
+  const coreKfMiles = sqKfMiles + coreCardKfMiles;
+  const coreKfReady = sqKfMiles + coreCardKfReady;
+  const totalKfMiles = coreKfMiles + hsbcStandbyKf;
+  const transferableKfMiles = coreKfReady + (hsbcStandbyKf >= 10000 ? Math.floor(hsbcStandbyKf / 10000) * 10000 : 0);
 
   const citiHsbcAltGross = cardMilesPrograms.reduce((s, r) => {
     const b = String(r.bank || "").toLowerCase();
@@ -1518,11 +1524,20 @@ function renderTravelTab(wb) {
     return s;
   }, 0);
 
+  const milestoneNote = (() => {
+    const row = milesPrograms.find(r => isAirlineRow(r) && /milestone:/i.test(r.note || ""));
+    if (!row) return "";
+    const m = String(row.note || "").match(/milestone:\s*(.+)$/i);
+    return m ? m[1].trim() : "";
+  })();
+
   const mileTargets = (wb.cardRules || []).filter(r => r.shortName === "__MILEMETA__").map(r => {
     const banks = r.deadline || "";
-    const isFlexOnly = !banks.includes("UOB") && (banks.includes("Citi") || banks.includes("HSBC"));
-    const eligGross = isFlexOnly ? citiHsbcAltGross : totalKfMiles;
-    const eligReady = isFlexOnly ? citiHsbcAltReady : transferableKfMiles;
+    const progStr = String(r.bank || "");
+    const isFlexOnly = !banks.includes("UOB") && !banks.includes("SQ") && !/krisflyer/i.test(progStr) && (banks.includes("Citi") || banks.includes("HSBC"));
+    const includesHsbc = banks.includes("HSBC");
+    const eligGross = isFlexOnly ? citiHsbcAltGross : (includesHsbc ? totalKfMiles : coreKfMiles);
+    const eligReady = isFlexOnly ? citiHsbcAltReady : (includesHsbc ? transferableKfMiles : coreKfReady);
     const milesReq = Number(r.minSpend || 0);
     const pct = milesReq > 0 ? Math.min(100, (eligGross / milesReq) * 100) : 0;
     const gap = milesReq > 0 ? Math.max(0, milesReq - eligGross) : 0;
@@ -1530,7 +1545,7 @@ function renderTravelTab(wb) {
     const isPayCash = milesReq === 0 && String(r.verdict || "").toLowerCase().includes("pay cash");
     return {
       id: r.fullName,
-      program: r.bank,
+      program: progStr,
       route: r.last4,
       cabin: r.rewardType,
       targetCpm: r.bonusRate,
@@ -1550,6 +1565,10 @@ function renderTravelTab(wb) {
 
   const bookableCount = mileTargets.filter(m => m.canBookNow).length;
   const payCashCount = mileTargets.filter(m => m.isPayCash).length;
+  const buildingCount = mileTargets.filter(m => m.milesReq > 0 && !m.canBookNow).length;
+  const nextGoal = mileTargets
+    .filter(m => m.milesReq > 0 && !m.canBookNow)
+    .sort((a, b) => a.gap - b.gap)[0] || mileTargets.find(m => m.canBookNow) || null;
 
   const renderExpPill = r => {
     if (r.expStatus === "verified_zero") return `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 whitespace-nowrap">✅ ${r.expiry}</span>`;
@@ -1561,30 +1580,39 @@ function renderTravelTab(wb) {
   return `
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-4">
-        <div class="text-[11px] text-slate-400 uppercase">Total KrisFlyer Pool (SQ + Cards)</div>
-        <div class="text-2xl font-bold mt-1 text-amber-400 tabular-nums">${totalKfMiles.toLocaleString("en-SG")} mi</div>
-        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${sqKfMiles > 0 ? `SQ Acct: <strong class="text-emerald-300">${sqKfMiles.toLocaleString("en-SG")}</strong> + Cards: <strong class="text-slate-200">${cardKfReady.toLocaleString("en-SG")}</strong> ready` : `Cards: <strong class="text-slate-200">${cardKfReady.toLocaleString("en-SG")}</strong> ready • <button onclick="activeTab='docs';renderApp()" class="text-sky-400 hover:underline">Upload SQ stmt →</button>`}</div>
+        <div class="text-[11px] text-slate-400 uppercase">Core KrisFlyer Pool (SQ + UOB + Citi)</div>
+        <div class="text-2xl font-bold mt-1 text-amber-400 tabular-nums">${coreKfMiles.toLocaleString("en-SG")} mi</div>
+        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${sqKfMiles > 0 ? `SQ: <strong class="text-emerald-300">${sqKfMiles.toLocaleString("en-SG")}</strong> + Cards: <strong class="text-slate-200">${coreCardKfReady.toLocaleString("en-SG")}</strong> ready${hsbcStandbyAlt > 0 ? ` • HSBC: ${hsbcStandbyAlt.toLocaleString("en-SG")} standby` : ""}` : `Cards: <strong class="text-slate-200">${coreCardKfReady.toLocaleString("en-SG")}</strong> ready • <button onclick="activeTab='docs';renderApp()" class="text-sky-400 hover:underline">Upload SQ stmt →</button>`}</div>
       </div>
-      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-cyan-400 rounded-xl p-4">
-        <div class="text-[11px] text-slate-400 uppercase">Flexible Partner Pool (2.5:1)</div>
-        <div class="text-2xl font-bold mt-1 text-cyan-300 tabular-nums">${citiHsbcAltGross.toLocaleString("en-SG")} mi</div>
-        <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums"><strong class="text-slate-200">${citiHsbcAltReady.toLocaleString("en-SG")}</strong> ready • Avios / EVA Air / Asia Miles</div>
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-sky-400 rounded-xl p-4">
+        <div class="text-[11px] text-slate-400 uppercase">Next Miles Milestone</div>
+        ${nextGoal ? `
+        <div class="text-2xl font-bold mt-1 ${nextGoal.canBookNow ? 'text-emerald-400' : 'text-sky-300'} tabular-nums">${nextGoal.canBookNow ? '✓ Ready to Book' : `${nextGoal.gap.toLocaleString("en-SG")} mi to go`}</div>
+        <div class="text-[11px] text-slate-400 mt-0.5 truncate" title="${nextGoal.route}"><strong class="text-slate-200">${nextGoal.pct.toFixed(0)}%</strong> • ${nextGoal.route}</div>
+        ` : `
+        <div class="text-2xl font-bold mt-1 text-slate-300 tabular-nums">—</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">No active miles targets</div>`}
       </div>
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-4">
-        <div class="text-[11px] text-slate-400 uppercase">Active Travel Goals</div>
+        <div class="text-[11px] text-slate-400 uppercase">Active Travel Roadmap</div>
         <div class="text-2xl font-bold mt-1 text-emerald-400 tabular-nums">${mileTargets.length} Planned</div>
-        <div class="text-[11px] text-slate-400 mt-0.5">${bookableCount} bookable now • ${payCashCount} pay-cash (4 mpd)</div>
+        <div class="text-[11px] text-slate-400 mt-0.5">${payCashCount} pay-cash (4 mpd) • ${buildingCount} building${bookableCount > 0 ? ` • ${bookableCount} ready` : ""}</div>
       </div>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+      ${milestoneNote ? `
+      <div class="bg-slate-900/80 border border-amber-500/35 rounded-xl p-3 text-xs space-y-1">
+        <div class="font-semibold text-amber-300">⏰ Airline Milestone Rewards &amp; Vouchers</div>
+        <div class="text-[11px] text-slate-300 leading-relaxed">${milestoneNote}</div>
+      </div>` : `
       <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
-        <div class="font-semibold text-amber-300">1. Burn Siloed Bank Points on KrisFlyer First</div>
-        <div class="text-[11px] text-slate-400 leading-relaxed">Use <strong>UOB UNI$</strong> (1:2 KrisFlyer / Asia Miles only) for Singapore Airlines or Star Alliance redemptions before touching flexible bank points.</div>
-      </div>
+        <div class="font-semibold text-amber-300">1. Pool Core KrisFlyer Balances First</div>
+        <div class="text-[11px] text-slate-400 leading-relaxed">Combine direct airline miles with <strong>UOB UNI$</strong> and <strong>Citi</strong> in 10k transfer blocks for your primary KrisFlyer redemptions.</div>
+      </div>`}
       <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
-        <div class="font-semibold text-cyan-300">2. Protect Flexible Points for Partner Arbitrage</div>
-        <div class="text-[11px] text-slate-400 leading-relaxed">Keep <strong>Citi &amp; HSBC</strong> (2.5:1, S$0 HSBC fee) for <strong>Qatar Avios</strong> (25% Privilege Deals), <strong>EVA Air IML</strong> (up to 26.6% fewer miles on SQ Biz), or <strong>Cathay Asia Miles</strong>.</div>
+        <div class="font-semibold text-cyan-300">🏦 Bank Silo Rule</div>
+        <div class="text-[11px] text-slate-400 leading-relaxed">Pool <strong>SQ Direct + UOB + Citi</strong> for KrisFlyer awards. Leave <strong>HSBC</strong> points untouched (S$0 fee) to avoid the 20% 3:1 KrisFlyer haircut unless topping up a small gap.</div>
       </div>
     </div>
 
@@ -1633,19 +1661,22 @@ function renderTravelTab(wb) {
         <h2 class="text-sm font-semibold">🏦 Miles Balances by Bank</h2>
         <button onclick="activeTab='cards';activeCardView='lab';renderApp()" class="text-[11px] text-sky-400 font-semibold hover:underline">Full Card Wallet →</button>
       </div>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-        ${milesPrograms.map(r => `
-          <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3 text-xs space-y-1.5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        ${milesPrograms.map(r => {
+          const hsbc = isHsbcRow(r);
+          return `
+          <div class="rounded-lg bg-slate-950/80 border ${hsbc ? 'border-slate-800/60 opacity-85' : 'border-slate-800'} p-3 text-xs space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <span class="font-semibold text-slate-100">${r.program}</span>
               ${renderExpPill(r)}
             </div>
             <div class="flex items-baseline justify-between gap-2 tabular-nums">
-              <span class="text-base font-bold text-amber-300">${r.kfMiles.toLocaleString("en-SG")} KF mi</span>
+              <span class="text-base font-bold ${hsbc ? 'text-cyan-300' : 'text-amber-300'}">${hsbc ? `${Math.round(r.balance / 2.5).toLocaleString("en-SG")} partner mi` : `${r.kfMiles.toLocaleString("en-SG")} KF mi`}</span>
               <span class="text-[11px] text-slate-400">${r.balance.toLocaleString("en-SG")} ${r.unit}</span>
             </div>
-            <div class="text-[11px] text-slate-400 leading-snug">${r.note || r.rateHint}</div>
-          </div>`).join("")}
+            <div class="text-[11px] text-slate-400 leading-snug">${hsbc ? `Standby (avoid 3:1 KF = ${r.kfMiles.toLocaleString("en-SG")} mi) • S$0 fee` : (r.note || r.rateHint)}</div>
+          </div>`;
+        }).join("")}
       </div>
     </div>` : ""}`;
 }
