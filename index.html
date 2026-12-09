@@ -41,7 +41,7 @@
         </div>
       </div>
 
-      <!-- Primary Navigation Tabs (Landing = Clean Expenses & Cashflow; Deep Dives Separate) -->
+      <!-- Primary Navigation Tabs (Landing = Wealth, Runway & Goals; Deep Dives Separate) -->
       <div id="navStrip" class="hidden flex items-center justify-between flex-wrap gap-2">
         <div id="mainTabs" class="grid grid-cols-3 sm:flex sm:flex-wrap gap-1 w-full sm:w-auto bg-slate-900 border border-slate-800 rounded-xl p-1"></div>
         <div id="subControls" class="flex flex-wrap items-center gap-1.5"></div>
@@ -95,7 +95,7 @@ const LS_CACHE  = "fc_cached_payload_v1";
 
 let PAYLOAD = null;
 let selectedScope = "personal"; // "personal" | "household"
-let activeTab = "exp";          // "exp" | "cards" | "nw" | "ins" | "docs"
+let activeTab = "nw";           // "nw" | "exp" | "cards" | "travel" | "ins" | "docs"
 let activeCardView = "tap";     // "tap" | "lab"
 let activeTapMode = "solo";     // "solo" | "joint"
 let cardPortfolioFilter = "ALL";// "ALL" | "ACTION" | "CORE" | "BENCH"
@@ -296,10 +296,10 @@ function renderHeaderControls(wb) {
   const totalMissingDocs = missingStmtsCount + missingInsDocsCount;
 
   const tabs = [
+    { id: "nw",     label: "📊 Wealth" },
     { id: "exp",    label: "🏠 Expenses" },
     { id: "cards",  label: "💳 Cards" },
     { id: "travel", label: "✈️ Travel" },
-    { id: "nw",     label: "📊 Net Worth" },
     { id: "ins",    label: "🛡️ Insurance" },
     { id: "docs",   label: `📋 Missing Docs${totalMissingDocs > 0 ? ` (${totalMissingDocs})` : ""}` }
   ];
@@ -343,7 +343,7 @@ function renderHeaderControls(wb) {
   }
 }
 
-/* TAB 1: Clean Personal / Household Expenses View */
+/* TAB 2: Clean Personal / Household Expenses View */
 function renderExpensesTab(wb) {
   const allActive = activeMonths(wb);
   const txAll = (wb.transactions || []).filter(t =>
@@ -579,7 +579,7 @@ function filterTxTable() {
 
 /* (Pocket Guide merged into unified renderCardsTab below) */
 
-/* TAB 3: Deep-Dive Net Worth, Live Holdings & Debt */
+/* TAB 1: Wealth, Goals, Liquidity Runway & Live Holdings */
 let nwLiqFilter = "ALL";
 
 function renderNetWorthTab(wb) {
@@ -676,6 +676,9 @@ function renderNetWorthTab(wb) {
   const singleStockCapPct = wProfRow && Number(wProfRow.bonusRate) > 0 ? Number(wProfRow.bonusRate) : 25;
   const singleStockPolicy = wProfRow ? String(wProfRow.verdict || "") : "";
   const cashAllocNote = wProfRow ? String(wProfRow.rule || "") : "";
+  const targetSavingsRatePct = wProfRow && Number(wProfRow.deadline) > 0 ? Math.round(Number(wProfRow.deadline)) : 0;
+  const wProfMetaParts = wProfRow ? String(wProfRow.rewardType || "").split("|").map(s => s.trim()) : [];
+  const fiSwrLabel = wProfMetaParts[1] || "";
 
   // Compute real monthly recurring burn from live Transactions for runway months
   const recTx = (wb.transactions || []).filter(t => t.costType === "Fixed" || t.costType === "Variable");
@@ -756,9 +759,12 @@ function renderNetWorthTab(wb) {
 
     ${(wProfRow || wGoalRows.length) ? `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="text-sm font-semibold">Liquidity Runway &amp; Milestone Ring-Fence</h2>
-        <span class="text-xs text-slate-400">${wProfRow && wProfRow.bank ? wProfRow.bank : "Synced from wealth goals"}</span>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold">🎯 Goals, Liquidity Runway &amp; FI</h2>
+          <p class="text-xs text-slate-400">Near-term cash ring-fences + long-term Financial Independence progress</p>
+        </div>
+        <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-950 border border-slate-800 text-slate-300 tabular-nums">${targetSavingsRatePct > 0 ? `Target Savings: ${targetSavingsRatePct}%${wProfRow && wProfRow.bank ? ` • ${wProfRow.bank}` : ""}` : (wProfRow && wProfRow.bank ? wProfRow.bank : "Synced from wealth goals")}</span>
       </div>
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
         <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
@@ -783,30 +789,38 @@ function renderNetWorthTab(wb) {
         </div>
       </div>
       ${committedGoals.length ? `
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-        ${committedGoals.map(g => `
-          <div class="bg-slate-950/50 border border-slate-800/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <div class="font-medium text-slate-200 truncate">${g.name}</div>
-              <div class="text-[11px] text-slate-400">${g.targetDate || 'Upcoming'} • ${g.fundingSource}</div>
-            </div>
-            <div class="text-right shrink-0">
-              <div class="font-bold tabular-nums text-slate-100">${fmt0(g.targetSgd)}</div>
-              <div class="text-[10px] font-semibold ${afterCommitted >= 0 ? 'text-emerald-400' : 'text-amber-400'}">${afterCommitted >= 0 ? '✅ Funded' : '⚠️ Tight'}</div>
-            </div>
-          </div>`).join("")}
+      <div class="space-y-1.5">
+        <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Near-Term Committed Milestones</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          ${committedGoals.map(g => `
+            <div class="bg-slate-950/60 border border-slate-800/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-medium text-slate-100 truncate">${g.name}</div>
+                <div class="text-[11px] text-slate-400">${g.targetDate || 'Upcoming'} • ${g.fundingSource}</div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="font-bold tabular-nums text-slate-100">${fmt0(g.targetSgd)}</div>
+                <div class="text-[10px] font-semibold ${afterCommitted >= 0 ? 'text-emerald-400' : 'text-amber-400'}">${afterCommitted >= 0 ? '✅ Funded' : '⚠️ Tight'}</div>
+              </div>
+            </div>`).join("")}
+        </div>
       </div>` : ""}
       ${fiGoal ? (() => {
         const fiPct = fiGoal.targetSgd > 0 ? Math.min(100, (liveLiquid / fiGoal.targetSgd) * 100) : 0;
         const leanPct = fiLeanTarget > 0 ? Math.min(100, (liveLiquid / fiLeanTarget) * 100) : 0;
+        const fiHorizonYear = fiGoal.targetDate ? String(fiGoal.targetDate).slice(0, 4) : "";
         return `
-        <div class="pt-1 border-t border-slate-800/80 space-y-1.5 text-xs">
+        <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-3 space-y-2 text-xs">
           <div class="flex flex-wrap justify-between items-baseline gap-1">
-            <span class="font-semibold text-violet-300">🎯 ${fiGoal.name}</span>
-            <span class="tabular-nums text-slate-300"><strong>${fmt0(liveLiquid)}</strong> / ${fmt0(fiGoal.targetSgd)} (${fiPct.toFixed(1)}%)${fiLeanTarget > 0 ? ` • Lean Midpoint ${fmt0(fiLeanTarget)} (${leanPct.toFixed(0)}%)` : ""}</span>
+            <span class="font-bold text-violet-300">🏔️ ${fiGoal.name}</span>
+            <span class="tabular-nums text-slate-200"><strong>${fmt0(liveLiquid)}</strong> / ${fmt0(fiGoal.targetSgd)} (<strong>${fiPct.toFixed(1)}%</strong>)</span>
           </div>
-          <div class="h-2 rounded-full bg-slate-950 overflow-hidden">
+          <div class="h-2.5 rounded-full bg-slate-900 overflow-hidden">
             <div class="h-full rounded-full bg-violet-500" style="width:${fiPct.toFixed(1)}%"></div>
+          </div>
+          <div class="flex flex-wrap justify-between items-baseline gap-1 text-[11px] text-slate-400 tabular-nums">
+            <span>${fiLeanTarget > 0 ? `Lean Midpoint: <strong class="text-slate-200">${fmt0(fiLeanTarget)}</strong> (${leanPct.toFixed(0)}% reached)` : "Liquid NW vs. FI Target"}</span>
+            <span>${[fiSwrLabel ? `${fiSwrLabel} SWR` : "", fiHorizonYear ? `Target Horizon ${fiHorizonYear}` : ""].filter(Boolean).join(" • ")}</span>
           </div>
         </div>`;
       })() : ""}
