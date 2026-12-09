@@ -28,7 +28,7 @@
           <div>
             <div class="flex items-center gap-2">
               <h1 id="appTitle" class="text-lg sm:text-xl font-bold tracking-tight">Finance Cockpit</h1>
-              <span id="syncPill" class="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-400">Not Paired</span>
+              <span id="syncPill" class="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-400 whitespace-nowrap shrink-0">Not Paired</span>
             </div>
             <p id="appSub" class="text-xs text-slate-400">Pair once with your private Google Sheet bridge to load live data</p>
           </div>
@@ -36,14 +36,14 @@
 
         <div class="flex items-center gap-2">
           <div id="scopeToggle" class="hidden inline-flex bg-slate-900 border border-slate-800 rounded-lg p-0.5 gap-0.5"></div>
-          <button onclick="syncLive(true)" id="btnRefresh" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">↻ Sync</button>
+          <button onclick="syncLive(true)" id="btnRefresh" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 whitespace-nowrap">↻ Sync</button>
           <button onclick="toggleSettings()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300" title="Connection & Partner Share">⚙️</button>
         </div>
       </div>
 
       <!-- Primary Navigation Tabs (Landing = Clean Expenses & Cashflow; Deep Dives Separate) -->
       <div id="navStrip" class="hidden flex items-center justify-between flex-wrap gap-2">
-        <div id="mainTabs" class="flex gap-1 overflow-x-auto whitespace-nowrap bg-slate-900 border border-slate-800 rounded-xl p-1"></div>
+        <div id="mainTabs" class="grid grid-cols-3 sm:flex sm:flex-wrap gap-1 w-full sm:w-auto bg-slate-900 border border-slate-800 rounded-xl p-1"></div>
         <div id="subControls" class="flex flex-wrap items-center gap-1.5"></div>
       </div>
     </header>
@@ -368,110 +368,156 @@ function renderExpensesTab(wb) {
     catSpend[t.category] = (catSpend[t.category] || 0) + t.amount;
   });
   const net = fix + vari + one;
+  const recurring = fix + vari;
+  const recurringPerMo = recurring / monthsCount;
+  const fixPerMo = fix / monthsCount;
+  const varPerMo = vari / monthsCount;
 
   const varBudgetMonthly = (wb.categories || []).filter(c => c.costType === "Variable").reduce((s, c) => s + c.target, 0) || 1600;
   const varBudget = varBudgetMonthly * monthsCount;
   const varRem = varBudget - vari;
 
-  const catRows = (wb.categories || []).map(c => {
+  const catRowsAll = (wb.categories || []).map(c => {
     const amt = catSpend[c.category] || 0;
     const tgt = c.costType === "One-Off" ? c.target : c.target * monthsCount;
     let sig = "On Track";
     if (amt === 0) sig = "Idle";
     else if (c.costType === "One-Off" && tgt > 0 && amt > tgt) sig = "Over Sinking Fund";
     else if (c.costType === "Variable" && tgt > 0 && amt > tgt) sig = "Cut Lever (>Target)";
-    return { ...c, amt, tgt, sig };
-  }).filter(c => c.amt > 0).sort((a, b) => b.amt - a.amt);
+    const isAlert = sig === "Cut Lever (>Target)" || sig === "Over Sinking Fund";
+    return { ...c, amt, tgt, sig, isAlert, overAmt: amt - tgt };
+  }).filter(c => c.amt > 0);
 
-  const tot = Math.max(1, net);
-  const fPct = (fix / tot * 100).toFixed(1), vPct = (vari / tot * 100).toFixed(1), oPct = (one / tot * 100).toFixed(1);
+  const recurringRows = catRowsAll.filter(c => c.costType !== "One-Off").sort((a, b) => b.amt - a.amt);
+  const oneOffRows = catRowsAll.filter(c => c.costType === "One-Off").sort((a, b) => b.amt - a.amt);
+  const topWatch = recurringRows.filter(c => c.sig === "Cut Lever (>Target)").sort((a, b) => b.overAmt - a.overAmt)[0];
+
+  const recTot = Math.max(1, recurring);
+  const rfPct = (fix / recTot * 100).toFixed(1), rvPct = (vari / recTot * 100).toFixed(1);
+
+  const renderCatSection = (title, subtitle, rows) => `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex flex-wrap justify-between items-baseline gap-1 mb-3">
+        <h2 class="text-sm font-semibold">${title}</h2>
+        <span class="text-xs text-slate-400">${subtitle}</span>
+      </div>
+      <!-- Mobile Stacked Cards (<640px) -->
+      <div class="sm:hidden space-y-2.5">
+        ${rows.map(c => {
+          const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
+          return `
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <div class="text-xs font-semibold text-slate-100">${c.category}</div>
+                  <div class="text-[11px] text-slate-400">${c.costType} • Target ${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="text-xs font-bold tabular-nums text-slate-100">${fmt(c.amt)}</div>
+                  <div class="mt-0.5">${badge(c.sig)}</div>
+                </div>
+              </div>
+              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${c.isAlert ? '#f43f5e' : '#38bdf8'}"></div>
+              </div>
+            </div>`;
+        }).join("") || `<div class="py-4 text-center text-xs text-slate-500">No expenses recorded in this period.</div>`}
+      </div>
+      <!-- Desktop Table (>=640px) -->
+      <div class="hidden sm:block overflow-x-auto">
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase">
+              <th class="text-left py-2 pr-2">Type</th>
+              <th class="text-left py-2 pr-2">Category</th>
+              <th class="text-right py-2 px-2">Spend</th>
+              <th class="text-right py-2 px-2">Target / Fund</th>
+              <th class="text-left py-2 px-3 w-36">Pace</th>
+              <th class="text-left py-2 pl-2">Signal</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(c => {
+              const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
+              return `
+                <tr class="border-b border-slate-800/60">
+                  <td class="py-2 pr-2 text-slate-300 font-medium">${c.costType}</td>
+                  <td class="py-2 pr-2 font-medium">${c.category}</td>
+                  <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(c.amt)}</td>
+                  <td class="py-2 px-2 text-right text-slate-400 tabular-nums">${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</td>
+                  <td class="py-2 px-3">
+                    <div class="h-2 rounded-full bg-slate-950 overflow-hidden">
+                      <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${c.isAlert ? '#f43f5e' : '#38bdf8'}"></div>
+                    </div>
+                  </td>
+                  <td class="py-2 pl-2">${badge(c.sig)}</td>
+                </tr>`;
+            }).join("") || `<tr><td colspan="6" class="py-6 text-center text-slate-500">No expenses recorded in this period.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
 
   return `
-    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
-        <div class="text-xs text-slate-400 uppercase">Total Net Spend</div>
-        <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(net)}</div>
-        <div class="text-xs text-slate-400 mt-0.5">${activePeriod === "ALL" ? `YTD (${monthsCount} active mo)` : activePeriod}</div>
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-emerald-400 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400 uppercase">Recurring Burn / Mo</div>
+        <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt0(recurringPerMo)}<span class="text-xs font-normal text-slate-400">/mo</span></div>
+        <div class="text-xs text-slate-400 mt-0.5">Fixed ${fmt0(fixPerMo)} + Var ${fmt0(varPerMo)} (${monthsCount}m avg)</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-sky-400 rounded-xl p-3.5">
         <div class="text-xs text-slate-400 uppercase">Fixed Baseline</div>
         <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(fix)}</div>
-        <div class="text-xs text-slate-400 mt-0.5">Tax, Parents, Bills, MRT</div>
+        <div class="text-xs text-slate-400 mt-0.5">${fmt0(fixPerMo)}/mo • Tax, Parents, Bills</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-violet-400 rounded-xl p-3.5">
         <div class="text-xs text-slate-400 uppercase">Variable (Lifestyle)</div>
         <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(vari)}</div>
-        <div class="text-xs mt-0.5 ${varRem >= 0 ? 'text-emerald-400' : 'text-rose-400'}">Budget ${fmt0(varBudget)} (${fmt0(varRem)} left)</div>
+        <div class="text-xs mt-0.5 whitespace-nowrap ${varRem >= 0 ? 'text-emerald-400' : 'text-rose-400'}">Budget ${fmt0(varBudget)} (${varRem >= 0 ? fmt0(varRem) + ' left' : fmt0(Math.abs(varRem)) + ' over'})</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 border-t-2 border-t-amber-400 rounded-xl p-3.5">
         <div class="text-xs text-slate-400 uppercase">One-Off &amp; Sinking</div>
         <div class="text-xl sm:text-2xl font-bold mt-1 tabular-nums">${fmt(one)}</div>
-        <div class="text-xs text-slate-400 mt-0.5">Reno, Appliances, Travel</div>
-      </div>
-      <div class="col-span-2 lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-3.5">
-        <div class="text-xs text-slate-400 uppercase">Payment Channel</div>
-        <div class="text-base font-bold mt-1 tabular-nums">Cards: ${fmt0(cc)}</div>
-        <div class="text-xs text-sky-400 mt-0.5">Bank / PayNow: ${fmt0(noncc)}</div>
+        <div class="text-xs text-slate-400 mt-0.5">Total Net ${fmt0(net)} • Cards ${fmt0(cc)}</div>
       </div>
     </div>
+
+    ${topWatch ? `
+    <div class="bg-rose-500/10 border border-rose-500/30 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div>
+        <span class="font-bold text-rose-300">Watch First: ${topWatch.category}</span>
+        <span class="text-slate-300 ml-1">is ${fmt0(topWatch.overAmt)} above target (${fmt0(topWatch.amt / monthsCount)}/mo vs ${fmt0(topWatch.target)}/mo target).</span>
+      </div>
+      <span class="text-rose-300 font-semibold whitespace-nowrap">Recurring Variable Lever</span>
+    </div>` : `
+    <div class="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3.5 text-xs text-emerald-300 font-medium">
+      ✅ All active Variable categories are pacing within target for ${activePeriod === "ALL" ? `${monthsCount} active months` : activePeriod}.
+    </div>`}
 
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
       <div class="flex flex-wrap justify-between items-center gap-2 mb-2">
-        <h2 class="text-sm font-semibold">Cost Structure: Fixed vs. Variable vs. One-Off</h2>
-        <span class="text-xs text-slate-400">Excludes CC bill settlements &amp; internal transfers</span>
+        <h2 class="text-sm font-semibold">Recurring Mix: Fixed vs. Variable (Excl. One-Offs)</h2>
+        <span class="text-xs text-slate-400">One-Offs (${fmt0(one)}) separated below • Excludes transfers &amp; property capital</span>
       </div>
       <div class="flex h-3 rounded-full overflow-hidden bg-slate-950 mb-2.5">
-        <div style="width:${fPct}%;background:#38bdf8"></div>
-        <div style="width:${vPct}%;background:#8b5cf6"></div>
-        <div style="width:${oPct}%;background:#f59e0b"></div>
+        <div style="width:${rfPct}%;background:#38bdf8"></div>
+        <div style="width:${rvPct}%;background:#8b5cf6"></div>
       </div>
       <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400">
-        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-sky-400 mr-1.5"></span>Fixed: <strong class="text-slate-100">${fmt(fix)} (${fPct}%)</strong></span>
-        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 mr-1.5"></span>Variable: <strong class="text-slate-100">${fmt(vari)} (${vPct}%)</strong></span>
-        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1.5"></span>One-Off: <strong class="text-slate-100">${fmt(one)} (${oPct}%)</strong></span>
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-sky-400 mr-1.5"></span>Fixed: <strong class="text-slate-100">${fmt(fix)} (${rfPct}%)</strong></span>
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 mr-1.5"></span>Variable: <strong class="text-slate-100">${fmt(vari)} (${rvPct}%)</strong></span>
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1.5"></span>One-Offs: <strong class="text-slate-100">${fmt(one)}</strong></span>
       </div>
     </div>
 
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
-      <h2 class="text-sm font-semibold mb-3">Where Money Went &amp; What to Cut</h2>
-      <table class="w-full text-xs border-collapse">
-        <thead>
-          <tr class="border-b border-slate-800 text-slate-400 uppercase">
-            <th class="text-left py-2 pr-2">Type</th>
-            <th class="text-left py-2 pr-2">Category</th>
-            <th class="text-right py-2 px-2">Spend</th>
-            <th class="text-right py-2 px-2">Target / Fund</th>
-            <th class="text-left py-2 px-3 w-36 hidden sm:table-cell">Pace</th>
-            <th class="text-left py-2 pl-2">Signal</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${catRows.map(c => {
-            const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
-            const over = c.tgt > 0 && c.amt > c.tgt;
-            return `
-              <tr class="border-b border-slate-800/60">
-                <td class="py-2 pr-2 text-slate-300 font-medium">${c.costType}</td>
-                <td class="py-2 pr-2 font-medium">${c.category}</td>
-                <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(c.amt)}</td>
-                <td class="py-2 px-2 text-right text-slate-400 tabular-nums">${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</td>
-                <td class="py-2 px-3 hidden sm:table-cell">
-                  <div class="h-2 rounded-full bg-slate-950 overflow-hidden">
-                    <div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background:${over ? '#f43f5e' : '#38bdf8'}"></div>
-                  </div>
-                </td>
-                <td class="py-2 pl-2">${badge(c.sig)}</td>
-              </tr>`;
-          }).join("") || `<tr><td colspan="6" class="py-6 text-center text-slate-500">No expenses recorded in this period yet.</td></tr>`}
-        </tbody>
-      </table>
-    </div>
+    ${renderCatSection("Recurring Spend (Fixed &amp; Variable)", `All 8 Variable targets sum to ${fmt0(varBudgetMonthly)}/mo`, recurringRows)}
+    ${oneOffRows.length ? renderCatSection("One-Off &amp; Annual Sinking Funds", "Tracked against full-year funds (separate from monthly burn)", oneOffRows) : ""}
 
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h2 class="text-sm font-semibold">Transactions (${txAll.length})</h2>
-        <div class="flex flex-wrap gap-2">
-          <input id="txSearch" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 w-52 sm:w-64" />
+        <div class="flex flex-wrap gap-2 w-full sm:w-auto">
+          <input id="txSearch" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 flex-1 sm:w-64" />
           <select id="txTypeSel" onchange="filterTxTable()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
             <option value="ALL">All Types</option>
             <option value="Fixed">Fixed</option>
@@ -480,7 +526,20 @@ function renderExpensesTab(wb) {
           </select>
         </div>
       </div>
-      <div class="overflow-x-auto max-h-96 overflow-y-auto">
+      <!-- Mobile Stacked Transaction Cards (<640px) -->
+      <div id="txCardsMobile" class="sm:hidden space-y-2">
+        ${txAll.slice(0, 60).map(t => `
+          <div class="tx-item bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 flex items-start justify-between gap-2" data-type="${t.costType}">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-slate-100 truncate">${t.desc}</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">${t.date} • ${t.source} • ${t.category}</div>
+            </div>
+            <div class="text-xs font-bold tabular-nums text-slate-100 shrink-0">${fmt(t.amount)}</div>
+          </div>`).join("")}
+        ${txAll.length > 60 ? `<div class="text-[11px] text-slate-500 text-center pt-1">Showing latest 60 of ${txAll.length} on mobile — use search to filter.</div>` : ""}
+      </div>
+      <!-- Desktop Table (>=640px) -->
+      <div class="hidden sm:block overflow-x-auto max-h-96 overflow-y-auto">
         <table class="w-full text-xs border-collapse">
           <thead class="sticky top-0 bg-slate-900">
             <tr class="border-b border-slate-800 text-slate-400 uppercase">
@@ -511,10 +570,10 @@ function renderExpensesTab(wb) {
 function filterTxTable() {
   const q = (document.getElementById("txSearch").value || "").toLowerCase();
   const tp = document.getElementById("txTypeSel").value;
-  document.querySelectorAll("#txBody .tx-item").forEach(tr => {
-    const matchType = tp === "ALL" || tr.getAttribute("data-type") === tp;
-    const matchQ = !q || tr.textContent.toLowerCase().includes(q);
-    tr.style.display = (matchType && matchQ) ? "" : "none";
+  document.querySelectorAll(".tx-item").forEach(el => {
+    const matchType = tp === "ALL" || el.getAttribute("data-type") === tp;
+    const matchQ = !q || el.textContent.toLowerCase().includes(q);
+    el.style.display = (matchType && matchQ) ? "" : "none";
   });
 }
 
@@ -597,20 +656,65 @@ function renderNetWorthTab(wb) {
     return "bg-slate-800 text-slate-300";
   };
 
-  // Dynamic wealth signals derived purely from live sheet rows (zero hardcoded personal data)
+  // Dynamic wealth signals & goals derived purely from live sheet rows (zero hardcoded personal data)
+  const wProfRow = (wb.cardRules || []).find(r => r.shortName === "__WPROF__") || null;
+  const wGoalRows = (wb.cardRules || []).filter(r => r.shortName === "__WGOAL__").map(r => ({
+    id: r.fullName,
+    name: r.bank,
+    owner: r.last4,
+    fundingSource: r.rewardType,
+    priority: r.bonusRate || r.verdict,
+    targetSgd: Number(r.minSpend || 0),
+    targetDate: r.deadline || "",
+    note: r.rule || ""
+  }));
+  const committedGoals = wGoalRows.filter(g => g.priority === "Committed" && g.targetSgd > 0);
+  const fiGoal = wGoalRows.find(g => g.priority === "Horizon" && g.targetSgd > 0) || null;
+  const committedTotal = committedGoals.reduce((s, g) => s + g.targetSgd, 0);
+  const emergTarget = wProfRow ? Number(wProfRow.cap || 0) : 0;
+  const fiLeanTarget = wProfRow ? Number(wProfRow.annualFee || 0) : 0;
+  const singleStockCapPct = wProfRow && Number(wProfRow.bonusRate) > 0 ? Number(wProfRow.bonusRate) : 25;
+  const singleStockPolicy = wProfRow ? String(wProfRow.verdict || "") : "";
+  const cashAllocNote = wProfRow ? String(wProfRow.rule || "") : "";
+
+  // Compute real monthly recurring burn from live Transactions for runway months
+  const recTx = (wb.transactions || []).filter(t => t.costType === "Fixed" || t.costType === "Variable");
+  const recMonths = Math.max(1, activeMonths(wb).length);
+  const monthlyRecBurn = recTx.length ? (recTx.reduce((s, t) => s + Number(t.amount || 0), 0) / recMonths) : 5500;
+  const cashPlusYield = liveCash + liveYield;
+  const afterCommitted = cashPlusYield - committedTotal;
+  const excessAfterEmerg = afterCommitted - emergTarget;
+  const realRunwayMonths = monthlyRecBurn > 0 ? Math.max(0, afterCommitted / monthlyRecBurn) : 0;
+
   const signals = [];
+  const isDiversifiedEtf = (a) => /etf|core|index|world|vwra|fwra|webn|sp500|s&p|msci|fund/i.test(`${a.name || ""} ${a.notes || ""}`);
   const eqRows = accounts.filter(a => a.bucket === "Liquid Equities" && a.valueSgd > 0);
-  const topEq = eqRows.slice().sort((a, b) => b.valueSgd - a.valueSgd)[0];
-  if (topEq && liveEquities > 0 && eqRows.length > 1) {
-    const share = (topEq.valueSgd / liveEquities) * 100;
-    if (share >= 35 && share < 95) {
+  const singleStockRows = eqRows.filter(a => !isDiversifiedEtf(a)).sort((a, b) => b.valueSgd - a.valueSgd);
+  const topSingleStock = singleStockRows[0];
+  if (topSingleStock && liveEquities > 0) {
+    const share = (topSingleStock.valueSgd / liveEquities) * 100;
+    if (share >= singleStockCapPct) {
       signals.push({
         tone: "amber",
-        title: `Equity Concentration: ${topEq.name}`,
-        body: `Represents ${share.toFixed(1)}% of Liquid Equities (${fmt0(topEq.valueSgd)}). Monitor single-asset concentration over time.`
+        title: `Single-Stock Concentration: ${topSingleStock.name} (${share.toFixed(1)}% of Equities)`,
+        body: `${fmt0(topSingleStock.valueSgd)} (${(liveLiquid > 0 ? (topSingleStock.valueSgd / liveLiquid) * 100 : 0).toFixed(1)}% of Liquid NW) exceeds ${singleStockCapPct}% cap. ${singleStockPolicy || "Consider trimming gradually into diversified ETFs."}`
       });
     }
   }
+  // Idle HYSA Cap Overflow Alert (generic detection from account notes e.g. "Cap S$100k")
+  accounts.filter(a => a.bucket === "Liquid Cash" && a.valueSgd > 0).forEach(a => {
+    const capMatch = String(a.notes || "").match(/cap\s*s?\$?\s*(\d+(?:\.\d+)?)\s*k/i);
+    if (capMatch) {
+      const capSgd = parseFloat(capMatch[1]) * 1000;
+      if (a.valueSgd > capSgd + 500) {
+        signals.push({
+          tone: "amber",
+          title: `Idle Cash Above Bonus Cap: ${a.name} (+${fmt0(a.valueSgd - capSgd)})`,
+          body: `${fmt0(a.valueSgd)} exceeds its ${fmt0(capSgd)} bonus cap. ${cashAllocNote || "Sweep excess into higher-yield savings, money market, or SSB."}`
+        });
+      }
+    }
+  });
   const liabRows = accounts.filter(a => a.liquidity === "Liability" && a.valueSgd < 0);
   liabRows.forEach(l => {
     signals.push({
@@ -650,6 +754,64 @@ function renderNetWorthTab(wb) {
       </div>`}
     </div>
 
+    ${(wProfRow || wGoalRows.length) ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="text-sm font-semibold">Liquidity Runway &amp; Milestone Ring-Fence</h2>
+        <span class="text-xs text-slate-400">${wProfRow && wProfRow.bank ? wProfRow.bank : "Synced from wealth goals"}</span>
+      </div>
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+        <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+          <div class="text-slate-400">Cash + Yield Pool</div>
+          <div class="text-base font-bold tabular-nums text-slate-100 mt-0.5">${fmt0(cashPlusYield)}</div>
+          <div class="text-[11px] text-slate-400">Cash ${fmt0(liveCash)} + Yield ${fmt0(liveYield)}</div>
+        </div>
+        <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+          <div class="text-slate-400">Committed Milestones</div>
+          <div class="text-base font-bold tabular-nums text-amber-300 mt-0.5">${fmt0(committedTotal)}</div>
+          <div class="text-[11px] text-slate-400">${committedGoals.length} ring-fenced goals</div>
+        </div>
+        <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+          <div class="text-slate-400">Runway After Milestones</div>
+          <div class="text-base font-bold tabular-nums ${afterCommitted >= emergTarget ? 'text-emerald-400' : 'text-rose-400'} mt-0.5">${realRunwayMonths.toFixed(1)} mo</div>
+          <div class="text-[11px] text-slate-400">Target ${emergTarget > 0 ? fmt0(emergTarget) : '6m'} (${fmt0(monthlyRecBurn)}/mo burn)</div>
+        </div>
+        <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+          <div class="text-slate-400">Excess Cash / Yield</div>
+          <div class="text-base font-bold tabular-nums ${excessAfterEmerg >= 0 ? 'text-sky-400' : 'text-rose-400'} mt-0.5">${fmt0(excessAfterEmerg)}</div>
+          <div class="text-[11px] text-slate-400">${excessAfterEmerg >= 0 ? 'Above milestones + emergency' : 'Shortfall vs ring-fence'}</div>
+        </div>
+      </div>
+      ${committedGoals.length ? `
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+        ${committedGoals.map(g => `
+          <div class="bg-slate-950/50 border border-slate-800/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-medium text-slate-200 truncate">${g.name}</div>
+              <div class="text-[11px] text-slate-400">${g.targetDate || 'Upcoming'} • ${g.fundingSource}</div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="font-bold tabular-nums text-slate-100">${fmt0(g.targetSgd)}</div>
+              <div class="text-[10px] font-semibold ${afterCommitted >= 0 ? 'text-emerald-400' : 'text-amber-400'}">${afterCommitted >= 0 ? '✅ Funded' : '⚠️ Tight'}</div>
+            </div>
+          </div>`).join("")}
+      </div>` : ""}
+      ${fiGoal ? (() => {
+        const fiPct = fiGoal.targetSgd > 0 ? Math.min(100, (liveLiquid / fiGoal.targetSgd) * 100) : 0;
+        const leanPct = fiLeanTarget > 0 ? Math.min(100, (liveLiquid / fiLeanTarget) * 100) : 0;
+        return `
+        <div class="pt-1 border-t border-slate-800/80 space-y-1.5 text-xs">
+          <div class="flex flex-wrap justify-between items-baseline gap-1">
+            <span class="font-semibold text-violet-300">🎯 ${fiGoal.name}</span>
+            <span class="tabular-nums text-slate-300"><strong>${fmt0(liveLiquid)}</strong> / ${fmt0(fiGoal.targetSgd)} (${fiPct.toFixed(1)}%)${fiLeanTarget > 0 ? ` • Lean Midpoint ${fmt0(fiLeanTarget)} (${leanPct.toFixed(0)}%)` : ""}</span>
+          </div>
+          <div class="h-2 rounded-full bg-slate-950 overflow-hidden">
+            <div class="h-full rounded-full bg-violet-500" style="width:${fiPct.toFixed(1)}%"></div>
+          </div>
+        </div>`;
+      })() : ""}
+    </div>` : ""}
+
     ${selectedScope === "household" ? `
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5"><div class="text-slate-400">1. Pre-Combine Personal Pool</div><div class="text-lg font-bold mt-0.5 tabular-nums">${fmt0(latest.ksPool)}</div></div>
@@ -659,9 +821,9 @@ function renderNetWorthTab(wb) {
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
       <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="flex justify-between items-baseline mb-2">
+        <div class="flex flex-wrap justify-between items-baseline gap-1 mb-2">
           <h2 class="text-sm font-semibold">Net Worth Trajectory &amp; Below-Zero ST Debt</h2>
-          <span class="text-xs text-slate-400">${hist.length} snapshots</span>
+          <span class="text-xs text-slate-400 whitespace-nowrap">${hist.length} snapshots</span>
         </div>
         <svg viewBox="0 0 520 190" class="w-full h-48">
           <line x1="45" y1="22" x2="505" y2="22" stroke="#1e293b" stroke-dasharray="3 3"/>
@@ -717,50 +879,77 @@ function renderNetWorthTab(wb) {
     </div>` : ""}
 
     ${accounts.length ? `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto space-y-3">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <div>
           <h2 class="text-sm font-semibold">Live Accounts &amp; Holdings (${filteredAccounts.length})</h2>
           <p class="text-xs text-slate-400">Row-based registry from Google Sheets — live prices update on Sync.</p>
         </div>
-        <div class="inline-flex bg-slate-950 border border-slate-800 rounded-lg p-0.5 gap-0.5">
+        <div class="inline-flex flex-wrap bg-slate-950 border border-slate-800 rounded-lg p-0.5 gap-0.5">
           ${liqFilters.map(f => `<button onclick="nwLiqFilter='${f}';renderApp()" class="px-2.5 py-1 rounded-md text-xs font-semibold ${nwLiqFilter===f ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}">${f}</button>`).join("")}
         </div>
       </div>
-      <table class="w-full text-xs border-collapse">
-        <thead>
-          <tr class="border-b border-slate-800 text-slate-400 uppercase">
-            <th class="text-left py-2 pr-3">Account / Asset</th>
-            <th class="text-left py-2 px-2">Bucket</th>
-            <th class="text-center py-2 px-2">Tier</th>
-            <th class="text-right py-2 px-2">Value (SGD)</th>
-            <th class="text-right py-2 px-2">Share</th>
-            <th class="text-right py-2 px-2">Rate / Yield</th>
-            <th class="text-left py-2 pl-3">Notes</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${filteredAccounts.map(a => {
-            const share = liveTotal ? (a.valueSgd / liveTotal) * 100 : 0;
-            const yldDisp = a.yieldRate ? `${(a.yieldRate * 100).toFixed(2)}%` : "—";
-            return `
-              <tr class="border-b border-slate-800/60">
-                <td class="py-2 pr-3 font-medium text-slate-100 whitespace-nowrap">${a.name} <span class="text-slate-500 font-normal">• ${a.institution}</span></td>
-                <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${a.bucket}</td>
-                <td class="py-2 px-2 text-center"><span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${liqBadge(a.liquidity)}">${a.liquidity}</span></td>
-                <td class="py-2 px-2 text-right font-semibold tabular-nums ${a.valueSgd < 0 ? 'text-rose-400' : 'text-slate-100'}">${fmt0(a.valueSgd)}</td>
-                <td class="py-2 px-2 text-right tabular-nums text-slate-400">${share.toFixed(1)}%</td>
-                <td class="py-2 px-2 text-right tabular-nums text-slate-300">${yldDisp}</td>
-                <td class="py-2 pl-3 text-slate-400 min-w-[200px]">${a.notes || ''}</td>
-              </tr>`;
-          }).join("")}
-        </tbody>
-      </table>
+      <!-- Mobile Stacked Account Cards (<640px) -->
+      <div class="sm:hidden space-y-2">
+        ${filteredAccounts.map(a => {
+          const share = liveTotal ? (a.valueSgd / liveTotal) * 100 : 0;
+          const yldDisp = a.yieldRate ? `${(a.yieldRate * 100).toFixed(2)}%` : "—";
+          return `
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-slate-100 truncate">${a.name}</div>
+                  <div class="text-[11px] text-slate-400">${a.institution} • ${a.bucket}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="text-xs font-bold tabular-nums ${a.valueSgd < 0 ? 'text-rose-400' : 'text-slate-100'}">${fmt0(a.valueSgd)}</div>
+                  <div class="text-[11px] text-slate-400 tabular-nums">${share.toFixed(1)}% • ${yldDisp}</div>
+                </div>
+              </div>
+              <div class="flex items-center justify-between gap-2 pt-0.5">
+                <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${liqBadge(a.liquidity)}">${a.liquidity}</span>
+                ${a.notes ? `<span class="text-[11px] text-slate-400 truncate">${a.notes}</span>` : ""}
+              </div>
+            </div>`;
+        }).join("")}
+      </div>
+      <!-- Desktop Table (>=640px) -->
+      <div class="hidden sm:block overflow-x-auto">
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase">
+              <th class="text-left py-2 pr-3">Account / Asset</th>
+              <th class="text-left py-2 px-2">Bucket</th>
+              <th class="text-center py-2 px-2">Tier</th>
+              <th class="text-right py-2 px-2">Value (SGD)</th>
+              <th class="text-right py-2 px-2">Share</th>
+              <th class="text-right py-2 px-2">Rate / Yield</th>
+              <th class="text-left py-2 pl-3">Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredAccounts.map(a => {
+              const share = liveTotal ? (a.valueSgd / liveTotal) * 100 : 0;
+              const yldDisp = a.yieldRate ? `${(a.yieldRate * 100).toFixed(2)}%` : "—";
+              return `
+                <tr class="border-b border-slate-800/60">
+                  <td class="py-2 pr-3 font-medium text-slate-100 whitespace-nowrap">${a.name} <span class="text-slate-500 font-normal">• ${a.institution}</span></td>
+                  <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${a.bucket}</td>
+                  <td class="py-2 px-2 text-center"><span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${liqBadge(a.liquidity)}">${a.liquidity}</span></td>
+                  <td class="py-2 px-2 text-right font-semibold tabular-nums ${a.valueSgd < 0 ? 'text-rose-400' : 'text-slate-100'}">${fmt0(a.valueSgd)}</td>
+                  <td class="py-2 px-2 text-right tabular-nums text-slate-400">${share.toFixed(1)}%</td>
+                  <td class="py-2 px-2 text-right tabular-nums text-slate-300">${yldDisp}</td>
+                  <td class="py-2 pl-3 text-slate-400 min-w-[200px]">${a.notes || ''}</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
     </div>` : ""}
 
     ${ssb.length ? `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
-      <div class="flex justify-between items-baseline mb-2.5">
+      <div class="flex flex-wrap justify-between items-baseline gap-1 mb-2.5">
         <h2 class="text-sm font-semibold">SSB Redemption Priority Queue (Lowest Current Yield First)</h2>
         <span class="text-xs text-slate-400">Redeem #1 first when funding Reno / Housing</span>
       </div>
