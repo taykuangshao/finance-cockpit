@@ -1947,12 +1947,12 @@ function renderExpensesTab(wb) {
           <h2 id="txCountHdr" class="text-sm font-semibold text-slate-100 shrink-0">Transactions (${txAll.length})</h2>
           <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
             <input id="txSearch" aria-label="Search transactions" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 w-full sm:w-56" />
-            <div class="grid grid-cols-3 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-              <select id="txCatSel" aria-label="Filter transactions by category" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto sm:max-w-[180px]">
+            <div class="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+              <select id="txCatSel" aria-label="Filter transactions by category" onchange="filterTxTable()" class="col-span-2 sm:col-span-1 min-w-0 min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 w-full sm:w-auto sm:max-w-[180px]">
                 <option value="ALL">All Categories</option>
                 ${catOptions.map(cat => `<option value="${escHtml_(cat)}">${escHtml_(cat)}</option>`).join("")}
               </select>
-              <select id="txTypeSel" aria-label="Filter transactions by type" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto">
+              <select id="txTypeSel" aria-label="Filter transactions by type" onchange="filterTxTable()" class="min-w-0 min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto">
                 <option value="ALL">All Types</option>
                 <option value="Fixed">Fixed</option>
                 <option value="Subscription">Subscription</option>
@@ -1960,7 +1960,7 @@ function renderExpensesTab(wb) {
                 <option value="One-Off">One-Off</option>
                 <option value="UNKNOWN">Review (${unkList.length})</option>
               </select>
-              <select id="txSortSel" aria-label="Sort transactions" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto">
+              <select id="txSortSel" aria-label="Sort transactions" onchange="filterTxTable()" class="min-w-0 min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto">
                 <option value="DEFAULT">Latest</option>
                 <option value="AMOUNT_DESC">Largest</option>
               </select>
@@ -4173,12 +4173,21 @@ function renderInsuranceTab(wb) {
 
   function linkifyContact(str) {
     let out = escHtml_(String(str || ""));
-    out = out.replace(/(\+65[\s-]?\d{4}[\s-]?\d{4}|1800[\s-]?\d{3}[\s-]?\d{4}|\b[689]\d{3}[\s-]?\d{4}\b)/g, m => {
-      const tel = m.replace(/[\s-]/g, "");
-      return `<a href="tel:${tel}" class="inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 hover:text-sky-200 font-medium tabular-nums whitespace-nowrap transition">${m}</a>`;
-    });
-    out = out.replace(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g,
-      '<a href="mailto:$1" class="inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 hover:text-sky-200 font-medium break-all transition">$1</a>');
+    out = out.replace(
+      /\(\s*(\+65[\s-]?\d{4}[\s-]?\d{4}|1800[\s-]?\d{3}[\s-]?\d{4}|\b[689]\d{3}[\s-]?\d{4}\b)\s*\)|(\+65[\s-]?\d{4}[\s-]?\d{4}|1800[\s-]?\d{3}[\s-]?\d{4}|\b[689]\d{3}[\s-]?\d{4}\b)/g,
+      (_, p1, p2) => {
+        const m = p1 || p2;
+        const tel = m.replace(/[\s-]/g, "");
+        return `<a href="tel:${tel}" class="inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 hover:text-sky-200 font-medium tabular-nums whitespace-nowrap transition">${m}</a>`;
+      }
+    );
+    out = out.replace(
+      /\(\s*([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\s*\)|([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g,
+      (_, e1, e2) => {
+        const m = e1 || e2;
+        return `<a href="mailto:${m}" class="inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 hover:text-sky-200 font-medium break-all transition">${m}</a>`;
+      }
+    );
     return out;
   }
 
@@ -4901,7 +4910,8 @@ function renderInsuranceTab(wb) {
     ? fallbackReview.note.split("•").map(s => s.trim()).filter(Boolean).map(seg => ({
         tone: /within\s+1\s*mo|urgent/i.test(seg) ? "bad" : "warn",
         badge: /within\s+1\s*mo|urgent/i.test(seg) ? "Urgent" : "Plan",
-        label: seg
+        label: seg,
+        owner: fallbackReview.owner || ""
       }))
     : [];
   const deadlineChips = insActionChips.length ? insActionChips : fallbackChips;
@@ -4909,6 +4919,9 @@ function renderInsuranceTab(wb) {
   // Top 4-tile KPI Strip computations
   const loadedOwners = owners.map(o => summarizeOwner(o)).filter(p => p.hasPolicies);
   const missingOwnersList = owners.filter(o => !summarizeOwner(o).hasPolicies);
+  const isPartialCouple = resolvedOwner === "ALL" && missingOwnersList.length > 0 && loadedOwners.length > 0;
+  const loadedOwnersLabel = loadedOwners.map(o => o.owner).join(" & ");
+  const missingOwnersLabel = missingOwnersList.join(", ");
   const kpiOwnerName = resolvedOwner === "ALL"
     ? (loadedOwners[0] ? loadedOwners[0].owner : (owners[0] || ""))
     : resolvedOwner;
@@ -4928,7 +4941,7 @@ function renderInsuranceTab(wb) {
       kpi1Sub = "No partner policies loaded yet";
     } else if (missingOwnersList.length) {
       kpi1Tone = "warn";
-      kpi1Sub = `${loadedOwners.length}/${owners.length} loaded • ${missingOwnersList.map(o => escHtml_(o)).join(", ")} pending`;
+      kpi1Sub = `${loadedOwners.length}/${owners.length} loaded • ${escHtml_(missingOwnersLabel)} pending`;
     }
   } else if (!kpiProf || !kpiProf.hasPolicies) {
     kpi1Value = "0/6 pillars ready";
@@ -4949,8 +4962,9 @@ function renderInsuranceTab(wb) {
     ? (nextRenDays === 0 ? "Today" : (nextRenDays > 0 ? `In ${nextRenDays}d` : `${Math.abs(nextRenDays)}d ago`))
     : "—";
   const kpi3Tone = (nextRenDays !== null && nextRenDays <= 30) || urgentInsActions.length > 0 ? "warn" : "neutral";
+  const nextRenOwnerPrefix = (resolvedOwner === "ALL" && nextRen && nextRen.owner) ? `${escHtml_(nextRen.owner)}: ` : "";
   const kpi3Sub = nextRen
-    ? `${escHtml_(nextRen.name.split("(")[0].trim())} • ${escHtml_(nextRen.renewal)}${urgentInsActions.length > 0 ? ` • ${urgentInsActions.length} urgent` : ""}`
+    ? `${nextRenOwnerPrefix}${escHtml_(nextRen.name.split("(")[0].trim())} • ${escHtml_(nextRen.renewal)}${urgentInsActions.length > 0 ? ` • ${urgentInsActions.length} urgent` : ""}`
     : "No upcoming dated renewals";
 
   let kpi4Value = "No Work Delta";
@@ -5032,8 +5046,8 @@ function renderInsuranceTab(wb) {
     : `<div class="bg-slate-900 border border-rose-500/35 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
          <div class="flex items-center justify-between flex-wrap gap-2">
            <div>
-             <h2 class="text-sm font-semibold text-rose-300">🚨 Emergency Claim Playbook${resolvedOwner !== "ALL" ? ` — ${escHtml_(resolvedOwner)}` : ""}</h2>
-             <p class="text-xs text-slate-400">Step-by-step claim order + tap-to-call hotlines (positioned above ledger for fast crisis access)</p>
+             <h2 class="text-sm font-semibold text-rose-300">🚨 Emergency Claim Playbook${resolvedOwner !== "ALL" ? ` — ${escHtml_(resolvedOwner)}` : (isPartialCouple ? ` — ${escHtml_(loadedOwnersLabel)} &amp; Shared` : "")}</h2>
+             <p class="text-xs text-slate-400">${isPartialCouple ? `Step-by-step claim order + hotlines (${escHtml_(missingOwnersLabel)} policies pending upload)` : "Step-by-step claim order + tap-to-call hotlines (positioned above ledger for fast crisis access)"}</p>
            </div>
            <button type="button" onclick="copyInsPlaybook(this)" class="min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition">📋 Copy Partner Summary</button>
          </div>
@@ -5139,9 +5153,10 @@ function renderInsuranceTab(wb) {
         <span class="text-xs font-semibold text-amber-300 mr-1">📌 Deadlines:</span>
         ${deadlineChips.map(c => {
           const t = getTone_(c.tone);
+          const ownerPrefix = (resolvedOwner === "ALL" && c.owner) ? `${escHtml_(c.owner)}: ` : "";
           return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${t.bg} ${t.border} text-slate-200 max-w-full">
             ${statusBadge(escHtml_(c.badge), c.tone)}
-            <span class="truncate">${escHtml_(c.label)}</span>
+            <span class="truncate">${ownerPrefix}${escHtml_(c.label)}</span>
           </span>`;
         }).join("")}
       </div>` : ""}
@@ -5150,14 +5165,14 @@ function renderInsuranceTab(wb) {
     <!-- Top 4-Tile KPI Strip -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       ${kpi({
-        label: "Portable-Only Verdict",
+        label: isPartialCouple ? `Portable-Only (${escHtml_(kpiOwnerName)} only)` : "Portable-Only Verdict",
         value: kpi1Value,
         valueTone: kpi1Tone,
         sub: kpi1Sub,
         tone: kpi1Tone
       })}
       ${kpi({
-        label: "Net Cash Cost / Mo",
+        label: isPartialCouple ? `Net Cash (${escHtml_(loadedOwnersLabel)} + Shared)` : "Net Cash Cost / Mo",
         value: `${fmt0(netCashMo)}/mo`,
         valueTone: "info",
         sub: kpi2Sub,
@@ -5171,7 +5186,7 @@ function renderInsuranceTab(wb) {
         tone: kpi3Tone
       })}
       ${kpi({
-        label: "If You Left Your Job",
+        label: (resolvedOwner === "ALL" && kpiOwnerName) ? `If ${escHtml_(kpiOwnerName)} Left Job` : "If You Left Your Job",
         value: kpi4Value,
         valueTone: kpi4Tone,
         sub: kpi4Sub,
@@ -5191,8 +5206,8 @@ function renderInsuranceTab(wb) {
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-sm font-semibold text-slate-100">Full Policy Ledger &amp; Annual Renewal Calendar</h2>
-          <p class="text-xs text-slate-400">Sorted by upcoming renewal date</p>
+          <h2 class="text-sm font-semibold text-slate-100">${isPartialCouple ? `${escHtml_(loadedOwnersLabel)} &amp; Shared Policies (${sortedLedger.length} loaded — Partner Pending)` : "Full Policy Ledger &amp; Annual Renewal Calendar"}</h2>
+          <p class="text-xs text-slate-400">${isPartialCouple ? `Totals below reflect ${escHtml_(loadedOwnersLabel)} + shared policies only (${escHtml_(missingOwnersLabel)} not loaded yet) • Sorted by renewal date` : "Sorted by upcoming renewal date"}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2 text-xs tabular-nums">
           <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">Net Cash: <strong class="text-emerald-300">${fmt0(netCashMo)}/mo</strong> <span class="text-slate-400">(${fmt0(netCashYr)}/yr)</span></span>
@@ -5254,7 +5269,7 @@ function renderInsuranceTab(wb) {
       <!-- Mobile Collapsible Policy Ledger (< 768px) -->
       <details class="md:hidden space-y-2.5">
         <summary class="min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-lg fc-surface-2 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer select-none">
-          <span>Show all ${sortedLedger.length} policies &amp; renewal dates</span>
+          <span>Show ${isPartialCouple ? `${escHtml_(loadedOwnersLabel)} &amp; shared` : "all"} ${sortedLedger.length} policies &amp; renewal dates</span>
           <span class="text-slate-400 font-normal tabular-nums">${nextRen ? `Next: ${escHtml_(nextRen.renewal)}` : ""}</span>
         </summary>
         <div class="space-y-2.5 pt-2">
@@ -5355,7 +5370,8 @@ function renderMissingDocsTab(wb) {
   function formatDocStepsHtml(stepsStr) {
     const raw = String(stepsStr || "").trim();
     if (!raw) return `<div class="text-slate-400">Follow portal download steps and upload PDF to target Drive folder.</div>`;
-    const parts = raw.split(/(?=\b\d+\)\s+)/).map(s => s.trim()).filter(Boolean);
+    // Step markers are short ("1) ", "12) ") and preceded by whitespace; this avoids splitting inline phone numbers like "(1800 123 4567)".
+    const parts = raw.split(/\s+(?=\d{1,2}\)\s)/).map(s => s.trim()).filter(Boolean);
     if (parts.length > 1) {
       return `<ol class="space-y-1 text-slate-200 list-none">${parts.map(step => {
         const cleaned = step.replace(/^\d+\)\s*/, "");
@@ -5374,6 +5390,7 @@ function renderMissingDocsTab(wb) {
     const docKey = `${selectedScope}:${d.title}`;
     const isChecked = checkedDocsSession.has(docKey);
     const portalLink = extractPortalHref(d.portal);
+    const formattedFolder = escHtml_(d.folder).replace(/\//g, "/<wbr>");
     return `
       <div class="p-3.5 rounded-xl fc-surface-2 border ${isChecked ? "border-emerald-500/40 opacity-75" : "border-slate-800"} space-y-2.5 text-xs">
         <div class="flex flex-wrap items-start justify-between gap-2">
@@ -5397,10 +5414,10 @@ function renderMissingDocsTab(wb) {
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button type="button" data-path="${escHtml_(d.folder)}" onclick="copyDocPath_(this.dataset.path)" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium inline-flex items-center gap-1.5 transition">
-              <span>📁 Copy folder:</span>
-              <code class="text-sky-300 break-all">${escHtml_(d.folder)}</code>
+          <div class="flex flex-wrap items-center gap-1.5 min-w-0 w-full sm:w-auto">
+            <button type="button" data-path="${escHtml_(d.folder)}" onclick="copyDocPath_(this.dataset.path)" class="max-w-full min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-left transition">
+              <span class="shrink-0 whitespace-nowrap">📁 Copy folder:</span>
+              <code class="text-sky-300 break-words min-w-0">${formattedFolder}</code>
             </button>
             ${portalLink ? `<a href="${escHtml_(portalLink.href)}" target="_blank" rel="noopener noreferrer" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-semibold inline-flex items-center gap-1 transition">↗ ${escHtml_(portalLink.label)}</a>` : ""}
           </div>
@@ -5413,6 +5430,10 @@ function renderMissingDocsTab(wb) {
       </div>`;
   }
 
+  const stmtSub = `${missingStmts} monthly ${missingStmts === 1 ? "PDF" : "PDFs"}`;
+  const docSub = `${pendingDocsCount} ${selectedScope === "household" ? "household/onboarding" : "policy/onboarding"} ${pendingDocsCount === 1 ? "doc" : "docs"}`;
+  const guidesSub = `${verifiedInsDocs.length} refresh ${verifiedInsDocs.length === 1 ? "guide" : "guides"} saved`;
+
   return `
     <!-- Top Summary KPIs -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -5420,7 +5441,7 @@ function renderMissingDocsTab(wb) {
         label: "Total Items Needed",
         value: String(missingStmts + pendingDocsCount),
         valueTone: (missingStmts + pendingDocsCount) === 0 ? "good" : "bad",
-        sub: `${missingStmts} monthly PDFs + ${pendingDocsCount} policy/onboarding docs`,
+        sub: stmts.length ? `${stmtSub} + ${docSub}` : `${docSub} pending`,
         tone: (missingStmts + pendingDocsCount) === 0 ? "good" : "bad"
       })}
       ${kpi({
@@ -5432,10 +5453,12 @@ function renderMissingDocsTab(wb) {
         sparkSvg: stmts.length ? renderCompletionRingSvg_(pct, pct >= 95 ? TONES.good.hex : TONES.warn.hex) : ""
       })}
       ${kpi({
-        label: "Insurance Docs Pending",
+        label: selectedScope === "household" ? "Household Docs Pending" : "Insurance Docs Pending",
         value: String(pendingDocsCount),
         valueTone: pendingDocsCount === 0 ? "good" : "warn",
-        sub: `${verifiedPolicyCount} policies verified ✅ • ${verifiedInsDocs.length} refresh guides saved`,
+        sub: selectedScope === "household"
+          ? guidesSub
+          : `${verifiedPolicyCount} ${verifiedPolicyCount === 1 ? "policy" : "policies"} verified ✅ • ${guidesSub}`,
         tone: pendingDocsCount === 0 ? "good" : "warn"
       })}
       ${kpi({
