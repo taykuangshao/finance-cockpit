@@ -905,6 +905,7 @@ function extractRecurringBills_(wb, poolFilter = "ALL") {
   });
 
   const bills = [];
+  const annualTxSet = new Set();
   Object.values(groups).forEach(g => {
     const monthsCount = g.months.size;
     const txCount = g.txns.length;
@@ -957,6 +958,7 @@ function extractRecurringBills_(wb, poolFilter = "ALL") {
       cadenceType = "annual";
       cadenceLabel = "Annual (÷12)";
       monthlyEquiv = lastAmount / 12;
+      g.txns.forEach(x => annualTxSet.add(x));
     } else if (meta?.zeroMonthsOk) {
       cadenceType = "monthly";
       cadenceLabel = monthsCount < totalSyncedMonths
@@ -1000,41 +1002,546 @@ function extractRecurringBills_(wb, poolFilter = "ALL") {
   });
 
   bills.sort((a, b) => b.monthlyEquiv - a.monthlyEquiv || b.lastAmount - a.lastAmount);
-  return { bills, totalSyncedMonths };
+  return { bills, totalSyncedMonths, annualTxSet };
+}
+
+/* Shared Value-Map, Clean Spend/Burn, Inline SVG Chart & Cross-Tab Next-Actions Helpers */
+function parseValMap_(wb) {
+  const byCategory = {};
+  const exceptions = [];
+  (wb.cardRules || []).filter(r => r.shortName === "__VALMAP__").forEach(r => {
+    const name = String(r.fullName || "").trim();
+    if (!name) return;
+    const entry = {
+      name,
+      costType: String(r.bank || "").trim(),
+      tier: String(r.last4 || r.verdict || "unrated").trim().toLowerCase(),
+      partnerTier: String(r.rewardType || "unrated").trim().toLowerCase(),
+      kind: String(r.bonusRate || "category").trim().toLowerCase(),
+      note: String(r.rule || "").trim()
+    };
+    if (entry.kind === "exception") exceptions.push(entry);
+    else byCategory[name] = entry;
+  });
+  return { byCategory, exceptions, hasAny: Object.keys(byCategory).length > 0 || exceptions.length > 0 };
+}
+
+function resolveValMapEntry_(valMap, category, subHabit = "") {
+  if (!valMap || !valMap.hasAny) return null;
+  if (subHabit && valMap.exceptions.length) {
+    const sh = String(subHabit).toLowerCase();
+    const exc = valMap.exceptions.find(e => sh.includes(e.name.toLowerCase()));
+    if (exc) return exc;
+  }
+  return valMap.byCategory[category] || null;
+}
+
+function valTierBadge_(tier, note = "") {
+  const t = String(tier || "").toLowerCase();
+  if (!t) return "";
+  const titleAttr = note ? ` title="${escHtml_(note)}"` : "";
+  if (t === "value") return `<span${titleAttr}>${statusBadge("💚 Value", "good")}</span>`;
+  if (t === "watch" || t === "cut") return `<span${titleAttr}>${statusBadge("⚠️ Watch / Trim", "warn")}</span>`;
+  if (t === "essential") return `<span${titleAttr}>${statusBadge("Essential", "info")}</span>`;
+  if (t === "unrated") return `<span${titleAttr}>${statusBadge("Unrated", "neutral")}</span>`;
+  return "";
+}
+
+function computeCleanSpendSummary_(wb, { period = "ALL", pool = "ALL" } = {}) {
+  const allActive = activeMonths(wb);
+  const txPeriod = (wb.transactions || []).filter(t =>
+    t.costType !== "Excluded" &&
+    (period === "ALL" || String(t.month || "").startsWith(period)) &&
+    (pool === "ALL" || t.pool === pool)
+  );
+  const monthsCount = period === "ALL"
+    ? Math.max(1, allActive.length)
+    : (period.length === 4
+      ? Math.max(1, allActive.filter(m => m.startsWith(period)).length)
+      : 1);
+
+  const { bills, annualTxSet } = extractRecurringBills_(wb, pool);
+  const annualBills = bills.filter(b => b.cadenceType === "annual");
+  const waivableFeeTx = txPeriod.filter(t => isAnnualFeePosting_(t));
+  const waivableFeesSum = waivableFeeTx.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const txClean = txPeriod.filter(t => !isAnnualFeePosting_(t));
+
+  let fix = 0, sub = 0, vari = 0, one = 0, cc = 0, noncc = 0;
+  const catSpend = {};
+  const annualCatMeta = {};
+
+  txClean.forEach(t => {
+    const amt = Number(t.amount || 0);
+    if (t.channel === "Credit Card") cc += amt;
+    else noncc += amt;
+
+    if (annualTxSet.has(t) && t.costType === "Fixed") {
+      const cat = t.category || "Uncategorized";
+      if (!annualCatMeta[cat]) annualCatMeta[cat] = { rawTotal: 0, amortizedPeriod: 0, monthlyEquiv: 0 };
+      annualCatMeta[cat].rawTotal += amt;
+      return;
+    }
+
+    if (t.costType === "Fixed") fix += amt;
+    else if (t.costType === "Subscription") sub += amt;
+    else if (t.costType === "Variable") vari += amt;
+    else if (t.costType === "One-Off") one += amt;
+    catSpend[t.category] = (catSpend[t.category] || 0) + amt;
+  });
+
+  // Replace raw annual Fixed postings with ÷12 monthly equivalent × monthsCount
+  let annualFixedCount = 0;
+  annualBills.forEach(b => {
+    const postedInPeriod = txClean.some(t => annualTxSet.has(t) && (t.category || "Uncategorized") === b.category);
+    if (!postedInPeriod) return;
+    annualFixedCount++;
+    const periodAmt = b.monthlyEquiv * monthsCount;
+    fix += periodAmt;
+    catSpend[b.category] = (catSpend[b.category] || 0) + periodAmt;
+    if (!annualCatMeta[b.category]) annualCatMeta[b.category] = { rawTotal: b.lastAmount, amortizedPeriod: 0, monthlyEquiv: 0 };
+    annualCatMeta[b.category].amortizedPeriod += periodAmt;
+    annualCatMeta[b.category].monthlyEquiv += b.monthlyEquiv;
+  });
+
+  // Fallback to wb.monthly if workbook has summary rows but no granular transactions
+  const nonZeroMonthly = (wb.monthly || []).filter(m => Number(m.net || 0) > 0 && (period === "ALL" || String(m.month || "").startsWith(period)));
+  const hasTx = (wb.transactions || []).some(t => t.costType !== "Excluded");
+  if (!hasTx && nonZeroMonthly.length) {
+    fix = nonZeroMonthly.reduce((s, m) => s + Number(m.fixed || 0), 0);
+    vari = nonZeroMonthly.reduce((s, m) => s + Number(m.variable || 0), 0);
+    one = nonZeroMonthly.reduce((s, m) => s + Number(m.oneOff || 0), 0);
+    sub = Math.max(0, nonZeroMonthly.reduce((s, m) => s + Number(m.net || 0), 0) - fix - vari - one);
+  }
+
+  const net = fix + sub + vari + one;
+  const recurring = fix + sub + vari;
+  return {
+    hasData: hasTx || nonZeroMonthly.length > 0,
+    monthsCount,
+    txAll: txPeriod,
+    txClean,
+    waivableFeeTx,
+    waivableFeesSum,
+    annualBills,
+    annualTxSet,
+    annualCatMeta,
+    annualFixedCount,
+    fix,
+    sub,
+    vari,
+    one,
+    net,
+    cc,
+    noncc,
+    recurring,
+    fixPerMo: fix / monthsCount,
+    subPerMo: sub / monthsCount,
+    varPerMo: vari / monthsCount,
+    recurringPerMo: recurring / monthsCount,
+    catSpend
+  };
+}
+
+function monthsRemaining_(targetDateStr) {
+  const s = String(targetDateStr || "").trim();
+  const m = s.match(/^(\d{4})-(\d{2})/);
+  if (!m) return null;
+  const ty = Number(m[1]);
+  const tm = Number(m[2]) - 1;
+  const now = new Date();
+  return Math.max(0, (ty - now.getFullYear()) * 12 + (tm - now.getMonth()));
+}
+
+function fmtShortK_(v) {
+  const n = Number(v || 0);
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1000000) return `${sign}${(abs / 1000000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  if (abs >= 1000) return `${sign}${Math.round(abs / 1000)}k`;
+  return `${sign}${Math.round(abs)}`;
+}
+
+function renderSparklineSvg_(values, { width = 60, height = 22, color = "#10b981", className = "" } = {}) {
+  const pts = (values || []).map(Number).filter(Number.isFinite);
+  if (pts.length < 2) return "";
+  const min = Math.min(...pts);
+  const max = Math.max(...pts);
+  const span = Math.max(1, max - min);
+  const coords = pts.map((v, i) => {
+    const x = 2 + (i / (pts.length - 1)) * (width - 4);
+    const y = height - 3 - ((v - min) / span) * (height - 6);
+    return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+  });
+  const linePts = coords.map(([x, y]) => `${x},${y}`).join(" ");
+  const areaPts = `${coords[0][0]},${height - 1} ${linePts} ${coords[coords.length - 1][0]},${height - 1}`;
+  const [lx, ly] = coords[coords.length - 1];
+  return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true" class="overflow-visible ${className}">
+    <polygon points="${areaPts}" fill="${color}" fill-opacity="0.16" />
+    <polyline points="${linePts}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="${lx}" cy="${ly}" r="2.2" fill="${color}" />
+  </svg>`;
+}
+
+function renderNwTrajectorySvg_(hist) {
+  if (!hist || !hist.length) return "";
+  const rawMaxDebt = Math.max(0, ...hist.map(h => Number(h.debt || 0)));
+  const showDebt = rawMaxDebt > 0;
+  const maxDebtScale = Math.max(rawMaxDebt, 1);
+  const baseY = showDebt ? 136 : 160;
+  const topY = 24;
+  const availH = baseY - topY;
+  const maxTotal = Math.max(
+    100000,
+    ...hist.map(h => Math.max(
+      Number(h.total || 0),
+      Number(h.financialNw !== undefined ? h.financialNw : Number(h.total || 0) - Number(h.homeEquity || 0)) + Math.max(0, Number(h.homeEquity || 0))
+    ))
+  );
+  const scaleMax = maxTotal * 1.12;
+  const midY = Math.round(topY + availH / 2);
+  const step = Math.min(58, Math.floor(446 / Math.max(1, hist.length)));
+  const bw = Math.min(32, Math.max(14, step - 12));
+  const liqCoords = [];
+
+  const barsSvg = hist.map((h, i) => {
+    const x = 56 + i * step;
+    const cx = x + bw / 2;
+    const total = Number(h.total || 0);
+    const homeEq = Math.max(0, Number(h.homeEquity || 0));
+    const finNw = Math.max(0, h.financialNw !== undefined ? Number(h.financialNw) : (total - homeEq));
+    const liq = Math.max(0, Number(h.liquid || 0));
+    const debt = Math.max(0, Number(h.debt || 0));
+
+    const hFin = finNw > 0 ? Math.max(2, Math.round((finNw / scaleMax) * availH)) : 0;
+    const hHome = homeEq > 0 ? Math.max(2, Math.round((homeEq / scaleMax) * availH)) : 0;
+    const dBar = showDebt && debt > 0 ? Math.max(3, Math.round((debt / maxDebtScale) * 26)) : 0;
+    const topBarY = baseY - hFin - hHome;
+
+    if (liq > 0) {
+      const ly = Math.round(baseY - (liq / scaleMax) * availH);
+      liqCoords.push(`${cx.toFixed(1)},${ly}`);
+    }
+
+    const parts = String(h.label || "").split("-");
+    const xLbl = parts.length >= 2 ? `${parts[0]} ${parts[1]}` : String(h.label || "").slice(0, 6);
+    const tip = `${h.label}: Total ${fmt0(total)} (Financial ${fmt0(finNw)}${homeEq > 0 ? `, Home Eq ${fmt0(homeEq)}` : ""}${liq > 0 ? `, Liquid ${fmt0(liq)}` : ""}${debt > 0 ? `, Debt -${fmt0(debt)}` : ""})`;
+
+    return `<g>
+      <title>${escHtml_(tip)}</title>
+      ${hFin > 0 ? `<rect x="${x}" y="${baseY - hFin}" width="${bw}" height="${hFin}" fill="#8b5cf6" opacity="0.88" rx="${hHome > 0 ? 0 : 3}" />` : ""}
+      ${hHome > 0 ? `<rect x="${x}" y="${topBarY}" width="${bw}" height="${hHome}" fill="#ec4899" opacity="0.9" rx="3" />` : ""}
+      ${dBar > 0 ? `<rect x="${x}" y="${baseY}" width="${bw}" height="${dBar}" fill="#f43f5e" opacity="0.85" rx="2" />` : ""}
+      <text x="${cx}" y="${Math.max(12, topBarY - 5)}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="600">${fmtShortK_(total)}</text>
+      <text x="${cx}" y="${showDebt ? 182 : 178}" text-anchor="middle" fill="#94a3b8" font-size="11">${escHtml_(xLbl)}</text>
+    </g>`;
+  }).join("");
+
+  const liqLineSvg = liqCoords.length >= 2
+    ? `<polyline points="${liqCoords.join(" ")}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 2" stroke-linecap="round" stroke-linejoin="round" />`
+    : "";
+
+  return `
+    <svg viewBox="0 0 520 192" class="w-full h-48" role="img" aria-label="Net worth trajectory chart">
+      <line x1="46" y1="${topY}" x2="508" y2="${topY}" stroke="#1e293b" stroke-dasharray="3 3" />
+      <line x1="46" y1="${midY}" x2="508" y2="${midY}" stroke="#1e293b" stroke-dasharray="3 3" />
+      <line x1="46" y1="${baseY}" x2="508" y2="${baseY}" stroke="#475569" />
+      <text x="4" y="${topY + 4}" fill="#94a3b8" font-size="11">${fmtShortK_(scaleMax)}</text>
+      <text x="4" y="${midY + 4}" fill="#94a3b8" font-size="11">${fmtShortK_(scaleMax / 2)}</text>
+      <text x="24" y="${baseY + 4}" fill="#94a3b8" font-size="11">0</text>
+      ${showDebt ? `<text x="4" y="${baseY + 26}" fill="#f43f5e" font-size="11">-Debt</text>` : ""}
+      ${barsSvg}
+      ${liqLineSvg}
+    </svg>`;
+}
+
+function renderAllocDonutSvg_(mix, totalVal) {
+  const pos = (mix || []).filter(m => Number(m.val || 0) > 0);
+  const sum = pos.reduce((s, m) => s + Number(m.val || 0), 0);
+  if (sum <= 0) return "";
+  const r = 44;
+  const cx = 60;
+  const cy = 60;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+  const arcs = pos.map(m => {
+    const val = Number(m.val || 0);
+    const pct = (val / sum) * 100;
+    const len = (val / sum) * circ;
+    const curOff = offset;
+    offset += len;
+    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${m.color}" stroke-width="15" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-curOff).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"><title>${escHtml_(m.name)}: ${fmt0(val)} (${pct.toFixed(1)}%)</title></circle>`;
+  }).join("");
+
+  return `
+    <svg width="120" height="120" viewBox="0 0 120 120" class="shrink-0" role="img" aria-label="Asset allocation donut chart">
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#1e293b" stroke-width="15" />
+      ${arcs}
+      <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#94a3b8" font-size="10">Total</text>
+      <text x="${cx}" y="${cy + 12}" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">${fmtShortK_(totalVal)}</text>
+    </svg>`;
+}
+
+function renderSpendTrendSvg_(series, highlightMonth = "ALL") {
+  if (!series || !series.length) return "";
+  const maxRec = Math.max(1000, ...series.map(m => Number(m.recTotal || 0))) * 1.18;
+  const baseY = 122;
+  const topY = 20;
+  const availH = baseY - topY;
+  const n = series.length;
+  const plotW = 300;
+  const step = Math.floor(plotW / Math.max(1, n));
+  const bw = Math.min(46, Math.max(22, step - 18));
+
+  const bars = series.map((m, i) => {
+    const x = 58 + i * step + (step - bw) / 2;
+    const cx = x + bw / 2;
+    const hFix = m.fix > 0 ? Math.max(2, Math.round((m.fix / maxRec) * availH)) : 0;
+    const hSub = m.sub > 0 ? Math.max(2, Math.round((m.sub / maxRec) * availH)) : 0;
+    const hVar = m.vari > 0 ? Math.max(2, Math.round((m.vari / maxRec) * availH)) : 0;
+    const yFix = baseY - hFix;
+    const ySub = yFix - hSub;
+    const yVar = ySub - hVar;
+    const isHl = highlightMonth === "ALL" || String(m.month).startsWith(highlightMonth);
+    const op = isHl ? "0.92" : "0.4";
+    const tip = `${m.month}: Recurring ${fmt0(m.recTotal)} (Fixed ${fmt0(m.fix)}, Sub ${fmt0(m.sub)}, Var ${fmt0(m.vari)})${m.oneOff > 0 ? ` • One-Off ${fmt0(m.oneOff)}` : ""}`;
+    return `<g>
+      <title>${escHtml_(tip)}</title>
+      ${hFix > 0 ? `<rect x="${x}" y="${yFix}" width="${bw}" height="${hFix}" fill="#38bdf8" opacity="${op}" rx="${(hSub + hVar) > 0 ? 0 : 3}" />` : ""}
+      ${hSub > 0 ? `<rect x="${x}" y="${ySub}" width="${bw}" height="${hSub}" fill="#2dd4bf" opacity="${op}" />` : ""}
+      ${hVar > 0 ? `<rect x="${x}" y="${yVar}" width="${bw}" height="${hVar}" fill="#8b5cf6" opacity="${op}" rx="3" />` : ""}
+      <text x="${cx}" y="${Math.max(11, yVar - 4)}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="600">${fmtShortK_(m.recTotal)}</text>
+      <text x="${cx}" y="139" text-anchor="middle" fill="${isHl ? "#e2e8f0" : "#94a3b8"}" font-size="11">${escHtml_(m.month)}</text>
+    </g>`;
+  }).join("");
+
+  return `
+    <svg viewBox="0 0 380 146" class="w-full h-36" role="img" aria-label="Monthly recurring spend trend">
+      <line x1="44" y1="${topY}" x2="368" y2="${topY}" stroke="#1e293b" stroke-dasharray="3 3" />
+      <line x1="44" y1="${Math.round(topY + availH / 2)}" x2="368" y2="${Math.round(topY + availH / 2)}" stroke="#1e293b" stroke-dasharray="3 3" />
+      <line x1="44" y1="${baseY}" x2="368" y2="${baseY}" stroke="#475569" />
+      <text x="4" y="${topY + 4}" fill="#94a3b8" font-size="11">${fmtShortK_(maxRec)}</text>
+      <text x="4" y="${Math.round(topY + availH / 2) + 4}" fill="#94a3b8" font-size="11">${fmtShortK_(maxRec / 2)}</text>
+      <text x="24" y="${baseY + 4}" fill="#94a3b8" font-size="11">0</text>
+      ${bars}
+    </svg>`;
+}
+
+function goToNextAction_(tab, sub = "", anchor = "") {
+  if (tab === "cards" && sub) activeCardView = sub;
+  if (tab && tab !== activeTab) {
+    activeTab = tab;
+    renderApp();
+  }
+  if (anchor) {
+    requestAnimationFrame(() => {
+      const el = document.getElementById(anchor);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+}
+
+function collectNextActions_(wb) {
+  if (!wb) return [];
+  const actions = [];
+  const seenKeys = new Set();
+  const pushAction = item => {
+    const k = `${item.tab}|${item.label}`;
+    if (seenKeys.has(k)) return;
+    seenKeys.add(k);
+    actions.push(item);
+  };
+
+  // 1. Card billed annual fees, upcoming fee renewals, and verified expiring points
+  const billedFeesByCard = {};
+  (wb.transactions || []).filter(t => t.costType !== "Excluded" && t.channel === "Credit Card" && isAnnualFeePosting_(t)).forEach(t => {
+    billedFeesByCard[t.source] = (billedFeesByCard[t.source] || 0) + Number(t.amount || 0);
+  });
+  (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__")).forEach(r => {
+    const vUp = String(r.verdict || "").toUpperCase();
+    const isCutAtRenewal = vUp.includes("CUT AT RENEWAL") || vUp.includes("SAME-BANK");
+    const isWaiveAndCut = !isCutAtRenewal && (vUp.includes("CUT") || vUp.includes("WAIVE") || vUp.includes("CANCEL"));
+    const billedAmt = Number(billedFeesByCard[r.shortName] || 0);
+    const days = daysUntil_(parseFlexDate_(r.deadline));
+    if (billedAmt > 0 || isWaiveAndCut) {
+      const feeAmt = billedAmt > 0 ? billedAmt : Number(r.annualFee || 0);
+      pushAction({
+        tone: "bad",
+        priority: 0,
+        badge: billedAmt > 0 ? "Fee billed" : "Waive & Cut",
+        label: `${r.shortName}${feeAmt > 0 ? ` (${fmt0(feeAmt)})` : ""}`,
+        tab: "cards",
+        sub: "lab",
+        tabHint: "Cards"
+      });
+    } else if (!isCutAtRenewal && Number(r.annualFee || 0) > 0 && days !== null && days >= -14 && days <= 45) {
+      const urgent = days <= 30;
+      const dTxt = days === 0 ? "today" : (days < 0 ? `${Math.abs(days)}d ago` : `${days}d`);
+      pushAction({
+        tone: urgent ? "bad" : "warn",
+        priority: urgent ? 1 : 2,
+        badge: urgent ? "≤30d" : "Renewal",
+        label: `${r.shortName} fee check (${dTxt})`,
+        tab: "cards",
+        sub: "lab",
+        tabHint: "Cards"
+      });
+    }
+  });
+  parseRewardRows_(wb).forEach(r => {
+    if (r.expStatus === "verified_exp" && r.expDays !== null && r.expDays <= 60 && r.balance > 0) {
+      const urgent = r.expDays <= 30;
+      pushAction({
+        tone: urgent ? "bad" : "warn",
+        priority: urgent ? 1 : 2,
+        badge: `${r.expDays}d`,
+        label: `${r.program} points exp`,
+        tab: r.bank === "Singapore Airlines" ? "travel" : "cards",
+        sub: "lab",
+        tabHint: r.bank === "Singapore Airlines" ? "Travel" : "Cards"
+      });
+    }
+  });
+
+  // 2. Insurance renewals (__INS__), review actions & synergies (__INSMETA__)
+  (wb.cardRules || []).filter(r => r.shortName === "__INS__").forEach(r => {
+    const ver = String(r.rewardType || "").split("|").pop()?.trim() === "yes";
+    if (!ver) return;
+    const days = daysUntil_(parseFlexDate_(r.deadline));
+    if (days !== null && days >= -7 && days <= 60) {
+      const urgent = days <= 30;
+      const shortName = String(r.fullName || "").split("(")[0].trim();
+      const dTxt = days === 0 ? "today" : (days < 0 ? `${Math.abs(days)}d ago` : `${days}d`);
+      pushAction({
+        tone: urgent ? "bad" : "warn",
+        priority: urgent ? 1 : 2,
+        badge: urgent ? `Renews ${dTxt}` : `${dTxt}`,
+        label: shortName,
+        tab: "ins",
+        tabHint: "Cover"
+      });
+    }
+  });
+
+  const insOwners = insIndividualOwners(wb);
+  const primaryOwner = insOwners[0] || "";
+  (wb.cardRules || []).filter(r => r.shortName === "__INSMETA__").forEach(r => {
+    if (r.fullName === "review") {
+      const owner = String(r.last4 || "").trim();
+      if (selectedScope === "personal" && primaryOwner && owner && owner !== primaryOwner) return;
+      String(r.rule || "").split("•").map(s => s.trim()).filter(Boolean).forEach(seg => {
+        if (/^see missing docs/i.test(seg) || /^kiv\b/i.test(seg)) return;
+        const isUrgent = /within\s+1\s*mo|urgent|immediately|post-\d{1,2}\s+\w+/i.test(seg);
+        const isDatedSoon = /post-rom|mar\s*2027|feb\s*2027|nomination|will/i.test(seg);
+        if (!isUrgent && !isDatedSoon) return;
+        const clean = seg.replace(/\s+/g, " ").trim();
+        const shortSeg = clean.length > 52 ? `${clean.slice(0, 49).replace(/\s+\S*$/, "")}…` : clean;
+        pushAction({
+          tone: isUrgent ? "bad" : "warn",
+          priority: isUrgent ? 0 : 2,
+          badge: isUrgent ? "Urgent" : "Plan",
+          label: shortSeg,
+          tab: "ins",
+          tabHint: "Cover"
+        });
+      });
+    } else if (r.fullName === "synergy") {
+      const days = daysUntil_(parseFlexDate_(r.deadline));
+      if (days !== null && days >= -7 && days <= 60) {
+        const urgent = days <= 30;
+        pushAction({
+          tone: urgent ? "bad" : "warn",
+          priority: urgent ? 1 : 2,
+          badge: `${days}d`,
+          label: String(r.bank || "Insurance trigger"),
+          tab: "ins",
+          tabHint: "Cover"
+        });
+      }
+    }
+  });
+
+  // 3. Wealth signals (HYSA idle cash cap & single-stock concentration)
+  const accounts = wb.accounts || [];
+  const wProfRow = (wb.cardRules || []).find(r => r.shortName === "__WPROF__") || null;
+  const singleStockCapPct = wProfRow && Number(wProfRow.bonusRate) > 0 ? Number(wProfRow.bonusRate) : 25;
+  accounts.filter(a => a.bucket === "Liquid Cash" && Number(a.valueSgd || 0) > 0).forEach(a => {
+    const capMatch = String(a.notes || "").match(/cap\s*s?\$?\s*(\d+(?:\.\d+)?)\s*k/i);
+    if (capMatch) {
+      const capSgd = parseFloat(capMatch[1]) * 1000;
+      if (a.valueSgd > capSgd + 500) {
+        const shortAcc = String(a.name || "").split("(")[0].trim();
+        pushAction({
+          tone: "warn",
+          priority: 2,
+          badge: `+${fmt0(a.valueSgd - capSgd)} idle`,
+          label: `Move ${shortAcc} > ${fmt0(capSgd)} cap`,
+          tab: "nw",
+          anchor: "nwSignals",
+          tabHint: "Wealth"
+        });
+      }
+    }
+  });
+  const liveEq = accounts.filter(a => a.bucket === "Liquid Equities").reduce((s, a) => s + Number(a.valueSgd || 0), 0);
+  const isDivEtf = a => /etf|core|index|world|vwra|fwra|webn|sp500|s&p|msci|fund/i.test(`${a.name || ""} ${a.notes || ""}`);
+  const topSingle = accounts.filter(a => a.bucket === "Liquid Equities" && a.valueSgd > 0 && !isDivEtf(a)).sort((a, b) => b.valueSgd - a.valueSgd)[0];
+  if (topSingle && liveEq > 0) {
+    const share = (topSingle.valueSgd / liveEq) * 100;
+    if (share >= singleStockCapPct) {
+      const shortStock = String(topSingle.name || "").split("(")[0].trim();
+      pushAction({
+        tone: "warn",
+        priority: 2,
+        badge: `${share.toFixed(0)}% eq`,
+        label: `Concentration: ${shortStock} (> ${singleStockCapPct}% cap)`,
+        tab: "nw",
+        anchor: "nwSignals",
+        tabHint: "Wealth"
+      });
+    }
+  }
+
+  // 4. Missing docs count (__STMT__ + __INSDOC__)
+  const missingStmts = (wb.cardRules || []).filter(r => r.shortName === "__STMT__").reduce((s, r) => s + Number(r.annualFee || 0), 0);
+  const pendingInsDocs = (wb.cardRules || []).filter(r => r.shortName === "__INSDOC__" && Number(r.annualFee || 0) > 0);
+  const missingInsDocs = pendingInsDocs.reduce((s, r) => s + Number(r.annualFee || 0), 0);
+  const totalMissing = missingStmts + missingInsDocs;
+  if (totalMissing > 0) {
+    const hasUrgentDoc = pendingInsDocs.some(r => /within\s+1\s*mo|post-\d{1,2}\s+\w+|urgent/i.test(`${r.bonusRate || ""} ${r.rule || ""}`));
+    const breakdown = missingStmts > 0 && missingInsDocs > 0 ? ` (${missingInsDocs} ins, ${missingStmts} stmt)` : "";
+    pushAction({
+      tone: hasUrgentDoc ? "bad" : "warn",
+      priority: hasUrgentDoc ? 1 : 2,
+      badge: `${totalMissing} pending`,
+      label: `Missing Docs${breakdown}`,
+      tab: "docs",
+      tabHint: "Docs"
+    });
+  }
+
+  return actions.sort((a, b) => a.priority - b.priority || (a.tone === "bad" ? -1 : 1) - (b.tone === "bad" ? -1 : 1));
 }
 
 /* TAB 2: Clean Personal / Household Expenses View */
 function renderExpensesTab(wb) {
   const allActive = activeMonths(wb);
-  const txAll = (wb.transactions || []).filter(t =>
-    t.costType !== "Excluded" &&
-    (activePeriod === "ALL" || String(t.month || "").startsWith(activePeriod)) &&
-    (activePool === "ALL" || t.pool === activePool)
-  );
+  const clean = computeCleanSpendSummary_(wb, { period: activePeriod, pool: activePool });
 
-  const monthsCount = activePeriod === "ALL"
-    ? Math.max(1, allActive.length)
-    : (activePeriod.length === 4
-      ? Math.max(1, allActive.filter(m => m.startsWith(activePeriod)).length)
-      : 1);
-  let fix = 0, sub = 0, vari = 0, one = 0, cc = 0, noncc = 0;
-  const catSpend = {};
-  txAll.forEach(t => {
-    if (t.costType === "Fixed") fix += t.amount;
-    else if (t.costType === "Subscription") sub += t.amount;
-    else if (t.costType === "Variable") vari += t.amount;
-    else if (t.costType === "One-Off") one += t.amount;
-    if (t.channel === "Credit Card") cc += t.amount;
-    else noncc += t.amount;
-    catSpend[t.category] = (catSpend[t.category] || 0) + t.amount;
-  });
-  const net = fix + sub + vari + one;
-  const recurring = fix + sub + vari;
-  const recurringPerMo = recurring / monthsCount;
-  const fixPerMo = fix / monthsCount;
-  const subPerMo = sub / monthsCount;
-  const varPerMo = vari / monthsCount;
+  if (!clean.hasData) {
+    return emptyState({
+      icon: "🏠",
+      title: `No expenses synced in ${escHtml_(wb.title || "this scope")} yet`,
+      body: "Sync bank and credit card statements for this scope to populate monthly spending trends, category pacing, recurring bills, and transactions."
+    });
+  }
 
+  const {
+    monthsCount, txAll, txClean, waivableFeesSum, waivableFeeTx,
+    annualCatMeta, annualFixedCount, fix, sub, vari, one, net, recurring,
+    fixPerMo, subPerMo, varPerMo, recurringPerMo, catSpend
+  } = clean;
+
+  const valMap = parseValMap_(wb);
   const varCats = (wb.categories || []).filter(c => c.costType === "Variable");
   const varCatCount = varCats.length || 9;
   const varBudgetMonthly = varCats.reduce((s, c) => s + c.target, 0) || 1980;
@@ -1044,22 +1551,73 @@ function renderExpensesTab(wb) {
   const catRowsAll = (wb.categories || []).map(c => {
     const amt = catSpend[c.category] || 0;
     const tgt = c.costType === "One-Off" ? c.target : c.target * monthsCount;
+    const vm = valMap.byCategory[c.category] || null;
+    const annInfo = annualCatMeta[c.category] || null;
     let sig = "On Track";
     if (amt === 0) sig = "Idle";
     else if (c.costType === "One-Off" && tgt > 0 && amt > tgt) sig = "Over Sinking Fund";
     else if ((c.costType === "Variable" || c.costType === "Subscription") && tgt > 0 && amt > tgt) sig = "Cut Lever (>Target)";
     const isAlert = sig === "Cut Lever (>Target)" || sig === "Over Sinking Fund";
-    return { ...c, amt, tgt, sig, isAlert, overAmt: amt - tgt };
+    return { ...c, amt, tgt, sig, isAlert, overAmt: amt - tgt, vm, annInfo };
   }).filter(c => c.amt > 0);
 
   const recurringRows = catRowsAll.filter(c => c.costType !== "One-Off").sort((a, b) => b.amt - a.amt);
   const oneOffRows = catRowsAll.filter(c => c.costType === "One-Off").sort((a, b) => b.amt - a.amt);
-  const topWatch = recurringRows.filter(c => c.sig === "Cut Lever (>Target)").sort((a, b) => b.overAmt - a.overAmt)[0];
+  const topWatch = recurringRows
+    .filter(c => c.sig === "Cut Lever (>Target)")
+    .sort((a, b) => {
+      const aWatch = a.vm?.tier === "watch" ? 0 : (a.vm?.tier === "value" ? 2 : 1);
+      const bWatch = b.vm?.tier === "watch" ? 0 : (b.vm?.tier === "value" ? 2 : 1);
+      return aWatch - bWatch || b.overAmt - a.overAmt;
+    })[0];
 
   const recTot = Math.max(1, recurring);
   const rfPct = (fix / recTot * 100).toFixed(1);
   const rsPct = (sub / recTot * 100).toFixed(1);
   const rvPct = (vari / recTot * 100).toFixed(1);
+
+  // Build 3-to-6 month recurring spend trend from transactions (fee-excluded, annual ÷12) or fallback wb.monthly
+  const trendMonths = allActive.slice(-6);
+  let trendSeries = [];
+  if (trendMonths.length) {
+    trendSeries = trendMonths.map(m => {
+      const ms = computeCleanSpendSummary_(wb, { period: m, pool: activePool });
+      return { month: m, fix: ms.fix, sub: ms.sub, vari: ms.vari, recTotal: ms.recurring, oneOff: ms.one };
+    });
+  } else {
+    trendSeries = (wb.monthly || []).filter(m => Number(m.net || 0) > 0).slice(-6).map(m => {
+      const f = Number(m.fixed || 0);
+      const v = Number(m.variable || 0);
+      const o = Number(m.oneOff || 0);
+      const s = Math.max(0, Number(m.net || 0) - f - v - o);
+      return { month: m.month, fix: f, sub: s, vari: v, recTotal: f + s + v, oneOff: o };
+    });
+  }
+  const firstTrend = trendSeries[0];
+  const lastTrend = trendSeries[trendSeries.length - 1];
+  const varDeltaPct = (trendSeries.length >= 2 && firstTrend.vari > 0)
+    ? ((lastTrend.vari - firstTrend.vari) / firstTrend.vari) * 100
+    : null;
+
+  // Top Variable & Subscription habits with __VALMAP__ value/cut pills
+  const habitMap = {};
+  txClean.filter(t => t.costType === "Variable" || t.costType === "Subscription").forEach(t => {
+    const label = String(t.subHabit || t.category || "Other").trim();
+    const key = `${label}::${t.category}`;
+    if (!habitMap[key]) {
+      habitMap[key] = {
+        habit: label,
+        category: t.category || "Uncategorized",
+        costType: t.costType,
+        total: 0,
+        count: 0,
+        vm: resolveValMapEntry_(valMap, t.category, label)
+      };
+    }
+    habitMap[key].total += Number(t.amount || 0);
+    habitMap[key].count += 1;
+  });
+  const topHabits = Object.values(habitMap).sort((a, b) => b.total - a.total).slice(0, 6);
 
   const renderCatSection = (title, subtitle, rows) => `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
@@ -1070,14 +1628,21 @@ function renderExpensesTab(wb) {
       <!-- Mobile Stacked Cards (<640px) -->
       <div class="sm:hidden space-y-2.5">
         ${rows.map(c => {
-          const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
+          const rawPct = c.tgt > 0 ? (c.amt / c.tgt) * 100 : 0;
+          const pct = Math.min(100, rawPct);
+          const overTarget = c.tgt > 0 && rawPct > 100;
           const catAttr = escHtml_(c.category);
+          const paceNote = c.tgt > 0 ? `<span class="${overTarget ? "text-rose-300 font-semibold" : "text-slate-400"}">${Math.round(rawPct)}%</span>` : "";
           return `
             <div role="button" tabindex="0" onclick="drillCategory_(this.dataset.cat)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" data-cat="${catAttr}" class="cursor-pointer fc-surface-2 hover:bg-slate-800/80 border border-slate-800 hover:border-sky-500/40 rounded-lg p-3 space-y-2 transition">
               <div class="flex items-start justify-between gap-2">
-                <div>
-                  <div class="text-xs font-semibold text-slate-100">${catAttr} <span class="text-sky-400">→</span></div>
-                  <div class="text-xs text-slate-400 tabular-nums">${c.costType} • Target ${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</div>
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-slate-100 break-words">${catAttr} <span class="text-sky-400">→</span></div>
+                  <div class="text-xs text-slate-400 tabular-nums">${c.costType} • Target ${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)} ${paceNote ? `• ${paceNote}` : ""}</div>
+                  ${c.annInfo ? `<div class="text-xs text-sky-300 tabular-nums">Annual ÷12 (${fmt0(c.annInfo.rawTotal)}/yr billed)</div>` : ""}
+                  <div class="flex flex-wrap items-center gap-1 mt-1">
+                    ${c.vm ? valTierBadge_(c.vm.tier, c.vm.note) : ""}
+                  </div>
                 </div>
                 <div class="text-right shrink-0">
                   <div class="text-xs font-bold tabular-nums text-slate-100">${fmt(c.amt)}</div>
@@ -1097,22 +1662,37 @@ function renderExpensesTab(wb) {
               <th class="text-left py-2 pr-2">Category</th>
               <th class="text-right py-2 px-2">Spend</th>
               <th class="text-right py-2 px-2">Target / Fund</th>
-              <th class="text-left py-2 px-3 w-36">Pace</th>
+              <th class="text-left py-2 px-3 w-40">Pace</th>
               <th class="text-left py-2 pl-2">Signal</th>
             </tr>
           </thead>
           <tbody>
             ${rows.map(c => {
-              const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
+              const rawPct = c.tgt > 0 ? (c.amt / c.tgt) * 100 : 0;
+              const pct = Math.min(100, rawPct);
+              const overTarget = c.tgt > 0 && rawPct > 100;
               const catAttr = escHtml_(c.category);
               return `
                 <tr role="button" tabindex="0" onclick="drillCategory_(this.dataset.cat)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" data-cat="${catAttr}" title="Click to view transactions sorted by largest" class="cursor-pointer border-b border-slate-800/70 hover:bg-slate-800/50 transition">
-                  <td class="py-2.5 pr-2 text-slate-300 font-medium">${c.costType}</td>
-                  <td class="py-2.5 pr-2 font-medium text-slate-100">${catAttr} <span class="text-sky-400">→</span></td>
-                  <td class="py-2.5 px-2 text-right font-semibold tabular-nums">${fmt(c.amt)}</td>
-                  <td class="py-2.5 px-2 text-right text-slate-400 tabular-nums">${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</td>
-                  <td class="py-2.5 px-3">${progressBar({ pct, tone: c.isAlert ? "bad" : "info", height: "h-2" })}</td>
-                  <td class="py-2.5 pl-2">${statusBadge(c.sig)}</td>
+                  <td class="py-2.5 pr-2 text-slate-300 font-medium whitespace-nowrap">${c.costType}</td>
+                  <td class="py-2.5 pr-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-medium text-slate-100">${catAttr} <span class="text-sky-400">→</span></span>
+                      ${c.vm ? valTierBadge_(c.vm.tier, c.vm.note) : ""}
+                    </div>
+                    ${c.annInfo ? `<div class="text-xs text-sky-300 tabular-nums">Annualized ÷12 (billed ${fmt0(c.annInfo.rawTotal)}/yr)</div>` : ""}
+                  </td>
+                  <td class="py-2.5 px-2 text-right font-semibold tabular-nums whitespace-nowrap">${fmt(c.amt)}</td>
+                  <td class="py-2.5 px-2 text-right text-slate-400 tabular-nums whitespace-nowrap">${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</td>
+                  <td class="py-2.5 px-3">
+                    ${progressBar({
+                      pct,
+                      tone: c.isAlert ? "bad" : "info",
+                      height: "h-2",
+                      labelRight: c.tgt > 0 ? `<span class="${overTarget ? "text-rose-300 font-semibold" : "text-slate-400"}">${Math.round(rawPct)}%</span>` : ""
+                    })}
+                  </td>
+                  <td class="py-2.5 pl-2 whitespace-nowrap">${statusBadge(c.sig)}</td>
                 </tr>`;
             }).join("") || `<tr><td colspan="6" class="py-6 text-center text-slate-400">No expenses recorded in this period.</td></tr>`}
           </tbody>
@@ -1125,7 +1705,7 @@ function renderExpensesTab(wb) {
       ${kpi({
         label: "Recurring Burn / Mo",
         value: `${fmt0(recurringPerMo)}<span class="text-xs font-normal text-slate-400">/mo</span>`,
-        sub: `Fixed ${fmt0(fixPerMo)} + Sub ${fmt0(subPerMo)} + Var ${fmt0(varPerMo)}`,
+        sub: `Fixed ${fmt0(fixPerMo)} + Sub ${fmt0(subPerMo)} + Var ${fmt0(varPerMo)}${annualFixedCount > 0 ? " (annual ÷12)" : ""}`,
         tone: "good"
       })}
       ${kpi({
@@ -1143,15 +1723,24 @@ function renderExpensesTab(wb) {
       ${kpi({
         label: "One-Off &amp; Sinking",
         value: fmt(one),
-        sub: `Total Net ${fmt0(net)} • Sub ${fmt0(sub)}`,
+        sub: waivableFeesSum > 0
+          ? `Excl. from burn • Excl. ${fmt0(waivableFeesSum)} waivable card fees`
+          : `Excl. from burn • Net ${fmt0(net)} across ${monthsCount}m`,
         tone: "warn"
       })}
     </div>
 
+    ${waivableFeesSum > 0 ? alertBanner({
+      tone: "info",
+      title: `Card Annual Fees Excluded From Spend (<span class="tabular-nums">${fmt(waivableFeesSum)}</span> across ${waivableFeeTx.length} posting${waivableFeeTx.length > 1 ? "s" : ""})`,
+      body: "Annual fee &amp; GST postings are stripped from One-Off and category budgets so sinking funds stay accurate.",
+      actionHtml: `<button type="button" onclick="goToNextAction_('cards','lab')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-semibold whitespace-nowrap transition">Waive in Card Lab →</button>`
+    }) : ""}
+
     ${topWatch ? alertBanner({
       tone: "bad",
       title: `Watch First: ${escHtml_(topWatch.category)}`,
-      body: `<span class="tabular-nums">${fmt0(topWatch.overAmt)} above target (${fmt0(topWatch.amt / monthsCount)}/mo vs ${fmt0(topWatch.target)}/mo target).</span>`,
+      body: `<span class="tabular-nums">${fmt0(topWatch.overAmt)} above target (${fmt0(topWatch.amt / monthsCount)}/mo vs ${fmt0(topWatch.target)}/mo target).</span>${topWatch.vm?.note ? ` ${escHtml_(topWatch.vm.note)}` : ""}`,
       actionHtml: `<button type="button" onclick="drillCategory_(this.dataset.cat)" data-cat="${escHtml_(topWatch.category)}" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white font-semibold whitespace-nowrap transition">Inspect Largest →</button>`
     }) : alertBanner({
       tone: "good",
@@ -1159,25 +1748,63 @@ function renderExpensesTab(wb) {
       body: `All active Variable &amp; Subscription categories are pacing within target for ${activePeriod === "ALL" ? `${monthsCount} active months` : activePeriod}.`
     })}
 
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
-      <div class="flex flex-wrap justify-between items-center gap-2 mb-2.5">
-        <h2 class="text-sm font-semibold text-slate-100">Recurring Mix: Fixed, Subscriptions &amp; Variable (Excl. One-Offs)</h2>
-        <span class="text-xs text-slate-400 tabular-nums">One-Offs (${fmt0(one)}) separated below • Excludes transfers &amp; property capital</span>
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div class="${trendSeries.length ? "lg:col-span-7" : "lg:col-span-12"} bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <h2 class="text-sm font-semibold text-slate-100">Recurring Mix: Fixed, Subscriptions &amp; Variable (Excl. One-Offs)</h2>
+          <span class="text-xs text-slate-400 tabular-nums">One-Offs (${fmt0(one)}) separated below</span>
+        </div>
+        ${progressBar({
+          height: "h-3",
+          segments: [
+            { pct: Number(rfPct), color: "#38bdf8" },
+            { pct: Number(rsPct), color: "#2dd4bf" },
+            { pct: Number(rvPct), color: "#8b5cf6" }
+          ]
+        })}
+        <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400 tabular-nums">
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-sky-400 mr-1.5"></span>Fixed: <strong class="text-slate-100">${fmt(fix)} (${rfPct}%)</strong></span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-teal-400 mr-1.5"></span>Subscriptions: <strong class="text-slate-100">${fmt(sub)} (${rsPct}%)</strong></span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 mr-1.5"></span>Variable: <strong class="text-slate-100">${fmt(vari)} (${rvPct}%)</strong></span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1.5"></span>One-Offs: <strong class="text-slate-100">${fmt(one)}</strong></span>
+        </div>
+        ${topHabits.length ? `
+        <div class="pt-2 border-t border-slate-800/80 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Top Habits &amp; Value Alignment</span>
+            <span class="text-xs text-slate-400">${valMap.hasAny ? "From value map" : "By sub-habit"}</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            ${topHabits.map(h => `
+              <div class="fc-surface-2 border border-slate-800 rounded-lg p-2.5 flex items-start justify-between gap-2 text-xs">
+                <div class="min-w-0 space-y-1">
+                  <div class="font-semibold text-slate-100 break-words">${escHtml_(h.habit)}</div>
+                  <div class="text-xs text-slate-400">${escHtml_(h.category)} • ${h.count}×</div>
+                  ${h.vm ? `<div>${valTierBadge_(h.vm.tier, h.vm.note)}</div>` : ""}
+                </div>
+                <div class="text-right shrink-0 tabular-nums">
+                  <div class="font-bold text-slate-100">${fmt0(h.total / monthsCount)}<span class="text-xs font-normal text-slate-400">/mo</span></div>
+                  <div class="text-xs text-slate-400">${fmt0(h.total)}</div>
+                </div>
+              </div>`).join("")}
+          </div>
+        </div>` : ""}
       </div>
-      ${progressBar({
-        height: "h-3",
-        segments: [
-          { pct: Number(rfPct), color: "#38bdf8" },
-          { pct: Number(rsPct), color: "#2dd4bf" },
-          { pct: Number(rvPct), color: "#8b5cf6" }
-        ]
-      })}
-      <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400 mt-2.5 tabular-nums">
-        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-sky-400 mr-1.5"></span>Fixed: <strong class="text-slate-100">${fmt(fix)} (${rfPct}%)</strong></span>
-        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-teal-400 mr-1.5"></span>Subscriptions: <strong class="text-slate-100">${fmt(sub)} (${rsPct}%)</strong></span>
-        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 mr-1.5"></span>Variable: <strong class="text-slate-100">${fmt(vari)} (${rvPct}%)</strong></span>
-        <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1.5"></span>One-Offs: <strong class="text-slate-100">${fmt(one)}</strong></span>
-      </div>
+
+      ${trendSeries.length ? `
+      <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5 shadow-sm shadow-black/25">
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
+          <h2 class="text-sm font-semibold text-slate-100">${trendSeries.length}-Month Recurring Trend</h2>
+          ${varDeltaPct !== null ? statusBadge(`Var ${varDeltaPct >= 0 ? "+" : ""}${varDeltaPct.toFixed(0)}% (${firstTrend.month.slice(5)}→${lastTrend.month.slice(5)})`, varDeltaPct <= 0 ? "good" : "warn") : ""}
+        </div>
+        ${renderSpendTrendSvg_(trendSeries, activePeriod)}
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400 tabular-nums">
+          <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400 mr-1"></span>Fixed</span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-teal-400 mr-1"></span>Sub</span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-violet-400 mr-1"></span>Variable</span>
+          <span class="text-slate-400">• Fee-excluded, annual ÷12</span>
+        </div>
+      </div>` : ""}
     </div>
 
     ${renderCatSection("Recurring Spend (Fixed, Subscription &amp; Variable)", `All ${varCatCount} Variable targets sum to ${fmt0(varBudgetMonthly)}/mo`, recurringRows)}
@@ -1224,7 +1851,7 @@ function renderExpensesTab(wb) {
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <span class="text-xs font-semibold text-slate-100 truncate">${escHtml_(b.merchant)}</span>
+                    <span class="text-xs font-semibold text-slate-100 break-words">${escHtml_(b.merchant)}</span>
                     ${renderTypePill(b)}
                   </div>
                   <div class="text-xs text-slate-400">${escHtml_(b.category)} • ${escHtml_(b.cadenceLabel)}</div>
@@ -1275,10 +1902,11 @@ function renderExpensesTab(wb) {
 
     ${(() => {
       const isUnk = t => t.subHabit === "General Spend" || t.subHabit === "Large Uncategorized" || t.subHabit === "High-Spend Review";
-      const unkList = txAll.filter(isUnk);
+      const unkList = txClean.filter(isUnk);
       const unkSum = unkList.reduce((s, t) => s + Number(t.amount || 0), 0);
       const catOptions = Array.from(new Set(txAll.map(t => String(t.category || "")).filter(Boolean))).sort();
       const unkBadge = statusBadge("Needs Review", "warn");
+      const feeBadge = statusBadge("Fee Excluded", "bad");
       return `
       ${unkList.length ? alertBanner({
         tone: "warn",
@@ -1288,43 +1916,46 @@ function renderExpensesTab(wb) {
       }) : ""}
 
       <div id="txSection" class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h2 id="txCountHdr" class="text-sm font-semibold text-slate-100">Transactions (${txAll.length})</h2>
-          <div class="flex flex-wrap gap-2 w-full sm:w-auto">
-            <input id="txSearch" aria-label="Search transactions" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 flex-1 sm:w-52" />
-            <select id="txCatSel" aria-label="Filter transactions by category" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 max-w-[180px]">
-              <option value="ALL">All Categories</option>
-              ${catOptions.map(cat => `<option value="${escHtml_(cat)}">${escHtml_(cat)}</option>`).join("")}
-            </select>
-            <select id="txTypeSel" aria-label="Filter transactions by type" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
-              <option value="ALL">All Types</option>
-              <option value="Fixed">Fixed</option>
-              <option value="Subscription">Subscription</option>
-              <option value="Variable">Variable</option>
-              <option value="One-Off">One-Off</option>
-              <option value="UNKNOWN">Needs Review (${unkList.length})</option>
-            </select>
-            <select id="txSortSel" aria-label="Sort transactions" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
-              <option value="DEFAULT">Sort: Latest</option>
-              <option value="AMOUNT_DESC">Sort: Largest</option>
-            </select>
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3">
+          <h2 id="txCountHdr" class="text-sm font-semibold text-slate-100 shrink-0">Transactions (${txAll.length})</h2>
+          <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
+            <input id="txSearch" aria-label="Search transactions" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 w-full sm:w-56" />
+            <div class="grid grid-cols-3 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+              <select id="txCatSel" aria-label="Filter transactions by category" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto sm:max-w-[180px]">
+                <option value="ALL">All Categories</option>
+                ${catOptions.map(cat => `<option value="${escHtml_(cat)}">${escHtml_(cat)}</option>`).join("")}
+              </select>
+              <select id="txTypeSel" aria-label="Filter transactions by type" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto">
+                <option value="ALL">All Types</option>
+                <option value="Fixed">Fixed</option>
+                <option value="Subscription">Subscription</option>
+                <option value="Variable">Variable</option>
+                <option value="One-Off">One-Off</option>
+                <option value="UNKNOWN">Review (${unkList.length})</option>
+              </select>
+              <select id="txSortSel" aria-label="Sort transactions" onchange="filterTxTable()" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 w-full sm:w-auto">
+                <option value="DEFAULT">Latest</option>
+                <option value="AMOUNT_DESC">Largest</option>
+              </select>
+            </div>
           </div>
         </div>
         <!-- Mobile Stacked Transaction Cards (<640px) -->
         <div id="txCardsMobile" class="sm:hidden space-y-2 max-h-[32rem] overflow-y-auto pr-1">
           ${txAll.map((t, i) => {
-            const u = isUnk(t);
+            const isFee = isAnnualFeePosting_(t);
+            const u = !isFee && isUnk(t);
             const hideInit = i >= 60 ? ' style="display:none"' : "";
             return `
             <div class="tx-item tx-card fc-surface-2 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-2" data-idx="${i}" data-amount="${Number(t.amount || 0)}" data-type="${t.costType}" data-cat="${escHtml_(t.category)}" data-unknown="${u ? "1" : "0"}"${hideInit}>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <span class="text-xs font-medium text-slate-100 truncate">${escHtml_(t.desc)}</span>
-                  ${u ? unkBadge : ""}
+                  <span class="text-xs font-medium text-slate-100 break-words">${escHtml_(t.desc)}</span>
+                  ${isFee ? feeBadge : (u ? unkBadge : "")}
                 </div>
-                <div class="text-xs text-slate-400 mt-0.5 tabular-nums">${escHtml_(t.date)} • ${escHtml_(t.source)} • ${escHtml_(t.category)}</div>
+                <div class="text-xs text-slate-400 mt-0.5 tabular-nums">${escHtml_(t.date)} • ${escHtml_(t.source)} • ${escHtml_(t.category)}${t.subHabit ? ` • ${escHtml_(t.subHabit)}` : ""}</div>
               </div>
-              <div class="text-xs font-bold tabular-nums text-slate-100 shrink-0">${fmt(t.amount)}</div>
+              <div class="text-xs font-bold tabular-nums ${isFee ? "text-slate-400 line-through" : "text-slate-100"} shrink-0">${fmt(t.amount)}</div>
             </div>`;
           }).join("")}
         </div>
@@ -1333,25 +1964,29 @@ function renderExpensesTab(wb) {
           <table class="w-full text-xs border-collapse">
             <thead class="sticky top-0 bg-slate-900">
               <tr class="border-b border-slate-800 text-slate-400 uppercase tracking-wider">
-                <th class="text-left py-2 pr-2">Month</th>
-                <th class="text-left py-2 pr-2">Date</th>
-                <th class="text-left py-2 pr-2">Source</th>
+                <th class="text-left py-2 pr-2 whitespace-nowrap">Month</th>
+                <th class="text-left py-2 pr-2 whitespace-nowrap">Date</th>
+                <th class="text-left py-2 pr-2 whitespace-nowrap">Source</th>
                 <th class="text-left py-2 pr-2">Description</th>
                 <th class="text-left py-2 pr-2">Category</th>
-                <th class="text-right py-2 pl-2">Amount</th>
+                <th class="text-right py-2 pl-2 whitespace-nowrap">Amount</th>
               </tr>
             </thead>
             <tbody id="txBody">
               ${txAll.map((t, i) => {
-                const u = isUnk(t);
+                const isFee = isAnnualFeePosting_(t);
+                const u = !isFee && isUnk(t);
                 return `
                 <tr class="tx-item tx-row border-b border-slate-800/70" data-idx="${i}" data-amount="${Number(t.amount || 0)}" data-type="${t.costType}" data-cat="${escHtml_(t.category)}" data-unknown="${u ? "1" : "0"}">
-                  <td class="py-1.5 pr-2 text-slate-400 tabular-nums">${escHtml_(t.month)}</td>
+                  <td class="py-1.5 pr-2 text-slate-400 tabular-nums whitespace-nowrap">${escHtml_(t.month)}</td>
                   <td class="py-1.5 pr-2 whitespace-nowrap tabular-nums">${escHtml_(t.date)}</td>
                   <td class="py-1.5 pr-2 whitespace-nowrap font-medium">${escHtml_(t.source)}</td>
-                  <td class="py-1.5 pr-2">${escHtml_(t.desc)}${u ? ` ${unkBadge}` : ""}</td>
+                  <td class="py-1.5 pr-2">
+                    <span>${escHtml_(t.desc)}</span>${isFee ? ` ${feeBadge}` : (u ? ` ${unkBadge}` : "")}
+                    ${t.subHabit ? `<div class="text-xs text-slate-400">${escHtml_(t.subHabit)}</div>` : ""}
+                  </td>
                   <td class="py-1.5 pr-2 text-slate-300">${escHtml_(t.category)}</td>
-                  <td class="py-1.5 pl-2 text-right font-semibold tabular-nums">${fmt(t.amount)}</td>
+                  <td class="py-1.5 pl-2 text-right font-semibold tabular-nums whitespace-nowrap ${isFee ? "text-slate-400 line-through" : ""}">${fmt(t.amount)}</td>
                 </tr>`;
               }).join("")}
             </tbody>
@@ -1442,7 +2077,7 @@ function renderNetWorthTab(wb) {
     return emptyState({
       icon: "📊",
       title: `No Net Worth snapshots in ${escHtml_(wb.title || "this scope")} yet`,
-      body: "Once monthly statements and balances are synced for this scope, your net worth, runway, and accounts will appear here."
+      body: "Sync balances in Accounts &amp; Holdings (or Holdings &amp; Valuation) and Net Worth snapshots for this scope to populate net worth, liquidity runway, goals, and holdings."
     });
   }
   const latest = hist.length ? hist[hist.length - 1] : {
@@ -1481,8 +2116,9 @@ function renderNetWorthTab(wb) {
     ? accounts.filter(a => a.liquidity === "Locked").reduce((s, a) => s + Number(a.valueSgd || 0), 0)
     : Number(latest.statutory !== undefined ? latest.statutory : latest.bonds || 0);
 
-  const mom = prev ? latest.total - prev.total : 0;
-  const momPct = prev && prev.total ? (mom / prev.total) * 100 : 0;
+  // MoM delta compares displayed headline (liveTotal when accounts exist, else latest.total) vs prev snapshot
+  const mom = prev ? liveTotal - Number(prev.total || 0) : 0;
+  const momPct = prev && prev.total ? (mom / Number(prev.total)) * 100 : 0;
   const finPct = liveTotal ? (liveFinNw / liveTotal) * 100 : 0;
   const liqPct = liveTotal ? (liveLiquid / liveTotal) * 100 : 0;
   const hasProperty = livePropVal > 0 || liveHomeEq > 0;
@@ -1494,9 +2130,8 @@ function renderNetWorthTab(wb) {
     { name: "Liquid Yield (SSB / Money Market)", val: liveYield, color: "#f59e0b" },
     ...(hasProperty ? [{ name: "Net Home Equity (Property − Mortgage)", val: liveHomeEq, color: "#ec4899" }] : [])
   ];
-  const maxNw = Math.max(...hist.map(h => h.total), liveTotal, 100000);
-  const maxDebt = Math.max(...hist.map(h => h.debt), 100000);
   const ssb = (wb.ssb || []).slice().sort((a, b) => a.curRate - b.curRate);
+  const ssbTotal = ssb.reduce((s, x) => s + Number(x.amount || 0), 0);
 
   const liqFilters = ["ALL", "Liquid", "Locked", "Property / Liability"];
   const filteredAccounts = accounts.filter(a => {
@@ -1525,7 +2160,9 @@ function renderNetWorthTab(wb) {
     targetDate: r.deadline || "",
     note: r.rule || ""
   }));
-  const committedGoals = wGoalRows.filter(g => g.priority === "Committed" && g.targetSgd > 0);
+  const committedGoals = wGoalRows
+    .filter(g => g.priority === "Committed" && g.targetSgd > 0)
+    .sort((a, b) => String(a.targetDate || "9999").localeCompare(String(b.targetDate || "9999")));
   const fiGoal = wGoalRows.find(g => g.priority === "Horizon" && g.targetSgd > 0) || null;
   const committedTotal = committedGoals.reduce((s, g) => s + g.targetSgd, 0);
   const emergTarget = wProfRow ? Number(wProfRow.cap || 0) : 0;
@@ -1534,20 +2171,113 @@ function renderNetWorthTab(wb) {
   const singleStockPolicy = wProfRow ? String(wProfRow.verdict || "") : "";
   const cashAllocNote = wProfRow ? String(wProfRow.rule || "") : "";
   const targetSavingsRatePct = wProfRow && Number(wProfRow.deadline) > 0 ? Math.round(Number(wProfRow.deadline)) : 0;
+  const takeHomeMonthly = wProfRow ? Number(wProfRow.minSpend || 0) : 0;
   const wProfMetaParts = wProfRow ? String(wProfRow.rewardType || "").split("|").map(s => s.trim()) : [];
   const fiSwrLabel = wProfMetaParts[1] || "";
+  const fiMonthlySpend = Number(wProfMetaParts[2] || 0);
 
-  // Compute real monthly recurring burn from live Transactions for runway months
-  const recTx = (wb.transactions || []).filter(t => t.costType === "Fixed" || t.costType === "Subscription" || t.costType === "Variable");
-  const recMonths = Math.max(1, activeMonths(wb).length);
-  const monthlyRecBurn = recTx.length ? (recTx.reduce((s, t) => s + Number(t.amount || 0), 0) / recMonths) : 5500;
+  // Clean monthly recurring burn & actual savings surplus/rate from transactions + __WPROF__ take-home
+  const cleanFlow = computeCleanSpendSummary_(wb, { period: "ALL", pool: "ALL" });
+  const monthlyRecBurn = cleanFlow.hasData && cleanFlow.recurringPerMo > 0 ? cleanFlow.recurringPerMo : 5500;
+  const hasActualSavings = takeHomeMonthly > 0 && cleanFlow.hasData && cleanFlow.recurringPerMo > 0;
+  const actualSurplus = hasActualSavings ? (takeHomeMonthly - monthlyRecBurn) : 0;
+  const actualSavingsRatePct = hasActualSavings ? (actualSurplus / takeHomeMonthly) * 100 : 0;
+  const completeMonthsLabel = `last ${cleanFlow.monthsCount} complete month${cleanFlow.monthsCount > 1 ? "s" : ""}`;
+
+  // Liquidity Waterfall & Real Runway
   const cashPlusYield = liveCash + liveYield;
   const afterCommitted = cashPlusYield - committedTotal;
-  const excessAfterEmerg = afterCommitted - emergTarget;
+  const freeToInvest = afterCommitted - emergTarget;
   const realRunwayMonths = monthlyRecBurn > 0 ? Math.max(0, afterCommitted / monthlyRecBurn) : 0;
+  const fiRunwayMonths = fiMonthlySpend > 0 ? Math.max(0, afterCommitted / fiMonthlySpend) : 0;
 
+  const wfScale = Math.max(cashPlusYield, emergTarget + committedTotal, 1);
+  const wfMilestonesPct = Math.min(100, (Math.min(committedTotal, cashPlusYield) / wfScale) * 100);
+  const wfEmergPct = Math.min(100 - wfMilestonesPct, (Math.max(0, Math.min(emergTarget, cashPlusYield - committedTotal)) / wfScale) * 100);
+  const wfFreePct = Math.min(100 - wfMilestonesPct - wfEmergPct, (Math.max(0, freeToInvest) / wfScale) * 100);
+  const wfShortfallPct = freeToInvest < 0 ? Math.max(0, 100 - wfMilestonesPct - wfEmergPct) : 0;
+
+  // Evaluate each committed __WGOAL__ chronologically against its funding source pool + monthly surplus × months remaining
+  let remCash = liveCash;
+  let remYield = liveYield;
+  let surplusUsed = 0;
+  const evaluatedGoals = committedGoals.map(g => {
+    const srcLower = String(g.fundingSource || "").toLowerCase();
+    const isYieldOnly = (srcLower.includes("yield") || srcLower.includes("ssb")) && !srcLower.includes("cash");
+    const isCashOnly = srcLower.includes("cash") && !srcLower.includes("yield") && !srcLower.includes("ssb");
+    const monthsLeft = monthsRemaining_(g.targetDate);
+    const horizon = monthsLeft !== null ? monthsLeft : 0;
+
+    let poolAvail = 0;
+    if (isYieldOnly) {
+      poolAvail = Math.max(0, remYield);
+      remYield = Math.max(0, remYield - g.targetSgd);
+    } else if (isCashOnly) {
+      poolAvail = Math.max(0, remCash);
+      remCash = Math.max(0, remCash - g.targetSgd);
+    } else {
+      poolAvail = Math.max(0, remCash + remYield);
+      const drawCash = Math.min(remCash, g.targetSgd);
+      remCash = Math.max(0, remCash - drawCash);
+      const remNeed = g.targetSgd - drawCash;
+      if (remNeed > 0) remYield = Math.max(0, remYield - remNeed);
+    }
+
+    const cumSurplusByDate = hasActualSavings && actualSurplus > 0 ? actualSurplus * horizon : 0;
+    const availSurplus = Math.max(0, cumSurplusByDate - surplusUsed);
+    if (poolAvail < g.targetSgd && availSurplus > 0) {
+      surplusUsed += Math.min(availSurplus, g.targetSgd - poolAvail);
+    }
+    const totalProjected = poolAvail + availSurplus;
+    const fundedPct = g.targetSgd > 0 ? Math.min(100, (totalProjected / g.targetSgd) * 100) : 100;
+
+    let statusLabel = "Funded";
+    let statusTone = "good";
+    if (totalProjected < g.targetSgd) {
+      statusLabel = "Shortfall";
+      statusTone = "bad";
+    } else if (poolAvail < g.targetSgd && totalProjected < g.targetSgd * 1.15) {
+      statusLabel = "Tight";
+      statusTone = "warn";
+    }
+
+    const countdownText = monthsLeft === null
+      ? (g.targetDate || "Upcoming")
+      : (monthsLeft === 0 ? "Due now" : (monthsLeft >= 24 ? `in ~${(monthsLeft / 12).toFixed(1)}y` : `in ${monthsLeft}m`));
+
+    return {
+      ...g,
+      monthsLeft,
+      countdownText,
+      poolAvail,
+      availSurplus,
+      totalProjected,
+      fundedPct,
+      statusLabel,
+      statusTone
+    };
+  });
+
+  // Next Actions strip (#13)
+  const nextActions = collectNextActions_(wb);
+  const topNextActions = nextActions.slice(0, 5);
+  const moreNextActions = nextActions.slice(5);
+  const renderActionChip = a => {
+    const t = getTone_(a.tone);
+    const tabJs = String(a.tab || "nw").replace(/'/g, "\\'");
+    const subJs = String(a.sub || "").replace(/'/g, "\\'");
+    const ancJs = String(a.anchor || "").replace(/'/g, "\\'");
+    return `<button type="button" onclick="goToNextAction_('${tabJs}','${subJs}','${ancJs}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg border ${t.bg} ${t.border} text-left text-xs inline-flex items-center gap-1.5 hover:brightness-110 transition">
+      <span class="w-2 h-2 rounded-full shrink-0" style="background:${t.hex}" aria-hidden="true"></span>
+      <span class="font-semibold ${t.text} shrink-0">${escHtml_(a.badge)}</span>
+      <span class="text-slate-100">${escHtml_(a.label)}</span>
+      <span class="text-slate-400 shrink-0">→ ${escHtml_(a.tabHint)}</span>
+    </button>`;
+  };
+
+  // Wealth Signals
   const signals = [];
-  const isDiversifiedEtf = (a) => /etf|core|index|world|vwra|fwra|webn|sp500|s&p|msci|fund/i.test(`${a.name || ""} ${a.notes || ""}`);
+  const isDiversifiedEtf = a => /etf|core|index|world|vwra|fwra|webn|sp500|s&p|msci|fund/i.test(`${a.name || ""} ${a.notes || ""}`);
   const eqRows = accounts.filter(a => a.bucket === "Liquid Equities" && a.valueSgd > 0);
   const singleStockRows = eqRows.filter(a => !isDiversifiedEtf(a)).sort((a, b) => b.valueSgd - a.valueSgd);
   const topSingleStock = singleStockRows[0];
@@ -1561,7 +2291,6 @@ function renderNetWorthTab(wb) {
       });
     }
   }
-  // Idle HYSA Cap Overflow Alert (generic detection from account notes e.g. "Cap S$100k")
   accounts.filter(a => a.bucket === "Liquid Cash" && a.valueSgd > 0).forEach(a => {
     const capMatch = String(a.notes || "").match(/cap\s*s?\$?\s*(\d+(?:\.\d+)?)\s*k/i);
     if (capMatch) {
@@ -1584,25 +2313,66 @@ function renderNetWorthTab(wb) {
     });
   });
 
+  // KPI Sparklines
+  const totalSeries = hist.map(h => Number(h.total || 0));
+  if (accounts.length && hist.length && Math.abs(liveTotal - Number(latest.total || 0)) >= 1) {
+    totalSeries.push(liveTotal);
+  }
+  const nwSparkColor = totalSeries.length >= 2 && totalSeries[totalSeries.length - 1] < totalSeries[0] ? "#f43f5e" : "#10b981";
+  const nwSparkDesktop = renderSparklineSvg_(totalSeries, { width: 58, height: 22, color: nwSparkColor, className: "hidden sm:block" });
+  const nwSparkMobile = renderSparklineSvg_(totalSeries, { width: 110, height: 20, color: nwSparkColor, className: "sm:hidden block mt-1" });
+  const finSparkDesktop = renderSparklineSvg_(hist.map(h => Number(h.financialNw !== undefined ? h.financialNw : h.total || 0)), { width: 58, height: 22, color: "#8b5cf6", className: "hidden sm:block" });
+  const liqSparkDesktop = renderSparklineSvg_(hist.map(h => Number(h.liquid || 0)), { width: 58, height: 22, color: "#38bdf8", className: "hidden sm:block" });
+
+  // Weighted yields for Cash+Yield summary
+  const cashYieldAccs = accounts.filter(a => (a.bucket === "Liquid Cash" || a.bucket === "Liquid Yield") && a.valueSgd > 0);
+  const wtdCashYield = cashPlusYield > 0
+    ? (cashYieldAccs.reduce((s, a) => s + Number(a.valueSgd || 0) * Number(a.yieldRate || 0), 0) / cashPlusYield) * 100
+    : 0;
+
   return `
+    ${nextActions.length ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2 shadow-sm shadow-black/25">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-200">⚡ Next Actions (${nextActions.length})</h2>
+          <span class="text-xs text-slate-400 hidden sm:inline">Urgent &amp; upcoming across cards, insurance, wealth &amp; docs</span>
+        </div>
+        <span class="text-xs text-slate-400">Red = ≤30d / billed • Amber = soon</span>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        ${topNextActions.map(renderActionChip).join("")}
+      </div>
+      ${moreNextActions.length ? `
+      <details class="text-xs text-slate-400 pt-0.5">
+        <summary class="cursor-pointer hover:text-slate-200 select-none font-medium">+${moreNextActions.length} more action${moreNextActions.length > 1 ? "s" : ""}</summary>
+        <div class="flex flex-wrap gap-1.5 mt-2">
+          ${moreNextActions.map(renderActionChip).join("")}
+        </div>
+      </details>` : ""}
+    </div>` : ""}
+
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       ${kpi({
         label: `Total Net Worth (${accounts.length ? "Live" : escHtml_(latest.label)})`,
         value: fmt0(liveTotal),
-        sub: prev
+        sparkSvg: nwSparkDesktop,
+        sub: `${nwSparkMobile}${prev
           ? `<span class="${mom >= 0 ? "text-emerald-300" : "text-rose-300"}">${mom >= 0 ? "+" : ""}${fmt0(mom)} (${mom >= 0 ? "+" : ""}${momPct.toFixed(1)}%) vs ${escHtml_(prev.label)}</span>`
-          : `Latest snapshot: ${escHtml_(latest.label)}`,
+          : `Latest snapshot: ${escHtml_(latest.label)}`}`,
         tone: "good"
       })}
       ${kpi({
         label: "Financial NW (Excl. Home)",
         value: fmt0(liveFinNw),
+        sparkSvg: finSparkDesktop,
         sub: `${finPct.toFixed(1)}% Investable / FIRE Corpus`,
         tone: "violet"
       })}
       ${kpi({
         label: "Liquid Accessible NW",
         value: fmt0(liveLiquid),
+        sparkSvg: liqSparkDesktop,
         sub: `${liqPct.toFixed(1)}% Liquid (Excl. Statutory &amp; Home)`,
         tone: "info"
       })}
@@ -1621,69 +2391,112 @@ function renderNetWorthTab(wb) {
       })}
     </div>
 
-    ${(wProfRow || wGoalRows.length) ? `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
+    ${(wProfRow || wGoalRows.length || hasActualSavings) ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3.5 shadow-sm shadow-black/25">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-sm font-semibold text-slate-100">🎯 Goals, Liquidity Runway &amp; FI</h2>
+          <h2 class="text-sm font-semibold text-slate-100">🎯 Cashflow, Liquidity Waterfall &amp; Goals</h2>
           <p class="text-xs text-slate-400">Near-term cash ring-fences + long-term Financial Independence progress</p>
         </div>
-        ${statusBadge(targetSavingsRatePct > 0 ? `Target Savings: ${targetSavingsRatePct}%${wProfRow && wProfRow.bank ? ` • ${escHtml_(wProfRow.bank)}` : ""}` : (wProfRow && wProfRow.bank ? escHtml_(wProfRow.bank) : "Synced from wealth goals"), "neutral")}
-      </div>
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-        <div class="fc-surface-2 border border-slate-800 rounded-lg p-3">
-          <div class="text-slate-400">Cash + Yield Pool</div>
-          <div class="text-base font-bold tabular-nums text-slate-100 mt-0.5">${fmt0(cashPlusYield)}</div>
-          <div class="text-xs text-slate-400 tabular-nums">Cash ${fmt0(liveCash)} + Yield ${fmt0(liveYield)}</div>
-        </div>
-        <div class="fc-surface-2 border border-slate-800 rounded-lg p-3">
-          <div class="text-slate-400">Committed Milestones</div>
-          <div class="text-base font-bold tabular-nums text-amber-300 mt-0.5">${fmt0(committedTotal)}</div>
-          <div class="text-xs text-slate-400 tabular-nums">${committedGoals.length} ring-fenced goals</div>
-        </div>
-        <div class="fc-surface-2 border border-slate-800 rounded-lg p-3">
-          <div class="text-slate-400">Runway After Milestones</div>
-          <div class="text-base font-bold tabular-nums ${afterCommitted >= emergTarget ? "text-emerald-300" : "text-rose-300"} mt-0.5">${realRunwayMonths.toFixed(1)} mo</div>
-          <div class="text-xs text-slate-400 tabular-nums">Target ${emergTarget > 0 ? fmt0(emergTarget) : "6m"} (${fmt0(monthlyRecBurn)}/mo burn)</div>
-        </div>
-        <div class="fc-surface-2 border border-slate-800 rounded-lg p-3">
-          <div class="text-slate-400">Excess Cash / Yield</div>
-          <div class="text-base font-bold tabular-nums ${excessAfterEmerg >= 0 ? "text-sky-300" : "text-rose-300"} mt-0.5">${fmt0(excessAfterEmerg)}</div>
-          <div class="text-xs text-slate-400">${excessAfterEmerg >= 0 ? "Above milestones + emergency" : "Shortfall vs ring-fence"}</div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${hasActualSavings ? statusBadge(`Savings: ${actualSavingsRatePct.toFixed(1)}% (+${fmt0(actualSurplus)}/mo)`, actualSavingsRatePct >= targetSavingsRatePct ? "good" : "warn") : ""}
+          ${targetSavingsRatePct > 0 ? statusBadge(`Target: ${targetSavingsRatePct}%`, "neutral") : ""}
         </div>
       </div>
-      ${committedGoals.length ? `
-      <div class="space-y-1.5">
-        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Near-Term Committed Milestones</div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-          ${committedGoals.map(g => `
-            <div class="fc-surface-2 border border-slate-800 rounded-lg p-3 flex items-center justify-between gap-2">
-              <div class="min-w-0">
-                <div class="font-medium text-slate-100 truncate">${escHtml_(g.name)}</div>
-                <div class="text-xs text-slate-400 tabular-nums">${escHtml_(g.targetDate || "Upcoming")} • ${escHtml_(g.fundingSource)}</div>
+
+      ${hasActualSavings ? `
+      <div class="fc-surface-2 border border-slate-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span class="text-slate-400">Base Take-Home <strong class="text-slate-100">${fmt0(takeHomeMonthly)}/mo</strong></span>
+          <span class="text-slate-500">−</span>
+          <span class="text-slate-400">Clean Burn <strong class="text-slate-100">${fmt0(monthlyRecBurn)}/mo</strong></span>
+          <span class="text-slate-500">=</span>
+          <span class="text-slate-400">Surplus <strong class="${actualSurplus >= 0 ? "text-emerald-300" : "text-rose-300"}">${actualSurplus >= 0 ? "+" : ""}${fmt0(actualSurplus)}/mo</strong> (${actualSavingsRatePct.toFixed(1)}%)</span>
+        </div>
+        <span class="text-slate-400">Based on ${escHtml_(completeMonthsLabel)}</span>
+      </div>` : ""}
+
+      <!-- Single Liquidity Waterfall Bar -->
+      <div class="fc-surface-2 border border-slate-800 rounded-lg p-3.5 space-y-2.5 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-semibold text-slate-100">Liquidity Waterfall &amp; Real Emergency Runway</div>
+          <div class="flex flex-wrap items-center gap-1.5 tabular-nums">
+            ${statusBadge(`Real Runway: ${realRunwayMonths.toFixed(1)} mo`, afterCommitted >= emergTarget ? "good" : "bad")}
+            ${fiMonthlySpend > 0 ? `<span class="text-slate-400">(${fiRunwayMonths.toFixed(1)} mo @ ${fmt0(fiMonthlySpend)}/mo FI)</span>` : ""}
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums text-slate-300">
+          <span>Cash+Yield <strong class="text-slate-100">${fmt0(cashPlusYield)}</strong></span>
+          <span class="text-slate-400">−</span>
+          <span>Emergency <strong class="text-emerald-300">${fmt0(emergTarget)}</strong></span>
+          <span class="text-slate-400">−</span>
+          <span>Milestones <strong class="text-amber-300">${fmt0(committedTotal)}</strong></span>
+          <span class="text-slate-400">=</span>
+          <span>Free to Invest <strong class="${freeToInvest >= 0 ? "text-sky-300" : "text-rose-300"}">${fmt0(freeToInvest)}</strong></span>
+        </div>
+        ${progressBar({
+          height: "h-4",
+          segments: [
+            { pct: wfMilestonesPct, tone: "warn" },
+            { pct: wfEmergPct, tone: "good" },
+            { pct: wfFreePct, tone: "info" },
+            ...(wfShortfallPct > 0 ? [{ pct: wfShortfallPct, tone: "bad" }] : [])
+          ]
+        })}
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400 tabular-nums">
+          <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-amber-400 mr-1"></span>Milestones: <strong class="text-slate-200">${fmt0(committedTotal)}</strong> (${wfMilestonesPct.toFixed(0)}%)</span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-400 mr-1"></span>Emergency Fund: <strong class="text-slate-200">${fmt0(emergTarget)}</strong> (${wfEmergPct.toFixed(0)}%)</span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400 mr-1"></span>Free to Invest: <strong class="${freeToInvest >= 0 ? "text-sky-300" : "text-rose-300"}">${fmt0(freeToInvest)}</strong> (${wfFreePct.toFixed(0)}%)</span>
+        </div>
+        ${cashAllocNote && freeToInvest > 5000 ? `<div class="text-slate-300 pt-1 border-t border-slate-800/70">💡 ${escHtml_(cashAllocNote)}</div>` : ""}
+      </div>
+
+      ${evaluatedGoals.length ? `
+      <div class="space-y-2">
+        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Near-Term Committed Milestones (${evaluatedGoals.length})</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+          ${evaluatedGoals.map(g => `
+            <div class="fc-surface-2 border border-slate-800 rounded-lg p-3 space-y-2">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="font-semibold text-slate-100 break-words leading-snug">${escHtml_(g.name)}</div>
+                  <div class="text-slate-400 tabular-nums mt-0.5">${escHtml_(g.targetDate || "Upcoming")} (${escHtml_(g.countdownText)}) • ${escHtml_(g.fundingSource)}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="font-bold tabular-nums text-slate-100">${fmt0(g.targetSgd)}</div>
+                  <div class="mt-0.5">${statusBadge(g.statusLabel, g.statusTone)}</div>
+                </div>
               </div>
-              <div class="text-right shrink-0">
-                <div class="font-bold tabular-nums text-slate-100">${fmt0(g.targetSgd)}</div>
-                <div class="mt-0.5">${statusBadge(afterCommitted >= 0 ? "✅ Funded" : "⚠️ Tight", afterCommitted >= 0 ? "good" : "warn")}</div>
-              </div>
+              ${progressBar({
+                pct: g.fundedPct,
+                variant: "hurdle",
+                height: "h-1.5",
+                labelLeft: `Pool ${fmt0(g.poolAvail)}${g.availSurplus > 0 ? ` + ${fmt0(g.availSurplus)} surplus` : ""}`,
+                labelRight: g.totalProjected >= g.targetSgd ? `${Math.round((g.totalProjected / g.targetSgd) * 100)}% covered` : `Short ${fmt0(g.targetSgd - g.totalProjected)}`
+              })}
+              ${g.note ? `<div class="text-slate-400 leading-relaxed break-words">${escHtml_(g.note)}</div>` : ""}
             </div>`).join("")}
         </div>
       </div>` : ""}
+
       ${fiGoal ? (() => {
         const fiPct = fiGoal.targetSgd > 0 ? Math.min(100, (liveLiquid / fiGoal.targetSgd) * 100) : 0;
         const leanPct = fiLeanTarget > 0 ? Math.min(100, (liveLiquid / fiLeanTarget) * 100) : 0;
         const fiHorizonYear = fiGoal.targetDate ? String(fiGoal.targetDate).slice(0, 4) : "";
+        const fiMonths = monthsRemaining_(fiGoal.targetDate);
+        const fiCountdown = fiMonths !== null ? `~${Math.round(fiMonths / 12)}y` : "";
         return `
         <div class="fc-surface-2 border border-slate-800 rounded-lg p-3 space-y-2 text-xs">
           <div class="flex flex-wrap justify-between items-baseline gap-1">
             <span class="font-bold text-violet-300">🏔️ ${escHtml_(fiGoal.name)}</span>
             <span class="tabular-nums text-slate-200"><strong>${fmt0(liveLiquid)}</strong> / ${fmt0(fiGoal.targetSgd)} (<strong>${fiPct.toFixed(1)}%</strong>)</span>
           </div>
-          ${progressBar({ pct: fiPct, tone: "violet", height: "h-2.5" })}
-          <div class="flex flex-wrap justify-between items-baseline gap-1 text-xs text-slate-400 tabular-nums">
+          ${progressBar({ pct: fiPct, tone: "violet", height: "h-2.5", markerPct: fiLeanTarget > 0 && fiGoal.targetSgd > 0 ? Math.min(98, (fiLeanTarget / fiGoal.targetSgd) * 100) : null, markerTitle: fiLeanTarget > 0 ? `Lean FI: ${fmt0(fiLeanTarget)}` : "" })}
+          <div class="flex flex-wrap justify-between items-baseline gap-1 text-slate-400 tabular-nums">
             <span>${fiLeanTarget > 0 ? `Lean Midpoint: <strong class="text-slate-200">${fmt0(fiLeanTarget)}</strong> (${leanPct.toFixed(0)}% reached)` : "Liquid NW vs. FI Target"}</span>
-            <span>${[fiSwrLabel ? `${escHtml_(fiSwrLabel)} SWR` : "", fiHorizonYear ? `Target Horizon ${fiHorizonYear}` : ""].filter(Boolean).join(" • ")}</span>
+            <span>${[fiMonthlySpend > 0 ? `${fmt0(fiMonthlySpend)}/mo FI spend` : "", fiSwrLabel ? `${escHtml_(fiSwrLabel)} SWR` : "", fiHorizonYear ? `Target ${fiHorizonYear}${fiCountdown ? ` (${fiCountdown})` : ""}` : ""].filter(Boolean).join(" • ")}</span>
           </div>
+          ${fiGoal.note ? `<div class="text-slate-400 leading-relaxed break-words">${escHtml_(fiGoal.note)}</div>` : ""}
         </div>`;
       })() : ""}
     </div>` : ""}
@@ -1696,59 +2509,54 @@ function renderNetWorthTab(wb) {
     </div>` : ""}
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
-        <div class="flex flex-wrap justify-between items-baseline gap-1 mb-2">
-          <h2 class="text-sm font-semibold text-slate-100">Net Worth Trajectory &amp; Below-Zero ST Debt</h2>
-          <span class="text-xs text-slate-400 whitespace-nowrap tabular-nums">${hist.length} snapshots</span>
+      <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2 shadow-sm shadow-black/25">
+        <div class="flex flex-wrap justify-between items-baseline gap-1">
+          <h2 class="text-sm font-semibold text-slate-100">Net Worth Trajectory (Financial + Home Equity)</h2>
+          <span class="text-xs text-slate-400 tabular-nums">${hist.length} snapshots</span>
         </div>
-        <svg viewBox="0 0 520 190" class="w-full h-48">
-          <line x1="45" y1="22" x2="505" y2="22" stroke="#1e293b" stroke-dasharray="3 3"/>
-          <line x1="45" y1="80" x2="505" y2="80" stroke="#1e293b" stroke-dasharray="3 3"/>
-          <line x1="45" y1="138" x2="505" y2="138" stroke="#475569"/>
-          <text x="4" y="26" fill="#94a3b8" font-size="11">${Math.round(maxNw/1000)}k</text>
-          <text x="4" y="84" fill="#94a3b8" font-size="11">${Math.round(maxNw/2000)}k</text>
-          <text x="20" y="142" fill="#94a3b8" font-size="11">0</text>
-          <text x="4" y="168" fill="#f43f5e" font-size="11">-Debt</text>
-          ${hist.map((h, i) => {
-            const step = Math.min(58, Math.floor(445 / Math.max(1, hist.length)));
-            const x = 56 + i * step;
-            const bw = Math.min(32, step - 10);
-            const hBar = Math.max(4, Math.round((h.total / (maxNw * 1.08)) * 112));
-            const dBar = h.debt > 0 ? Math.max(4, Math.round((h.debt / maxDebt) * 28)) : 0;
-            const parts = h.label.split('-');
-            const xLbl = parts.length >= 2 ? `${parts[0]} ${parts[1]}` : h.label.slice(0, 6);
-            return `
-              <rect x="${x}" y="${138 - hBar}" width="${bw}" height="${hBar}" fill="#8b5cf6" opacity="0.85" rx="3"/>
-              ${dBar > 0 ? `<rect x="${x}" y="138" width="${bw}" height="${dBar}" fill="#f43f5e" opacity="0.85" rx="2"/>` : ""}
-              <text x="${x}" y="${138 - hBar - 5}" fill="#e2e8f0" font-size="11" font-weight="600">${Math.round(h.total/1000)}k</text>
-              <text x="${x}" y="184" fill="#94a3b8" font-size="11">${xLbl}</text>`;
-          }).join("")}
-        </svg>
+        ${renderNwTrajectorySvg_(hist)}
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+          <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-violet-500 mr-1"></span>Financial NW</span>
+          ${hist.some(h => Number(h.homeEquity || 0) > 0) ? `<span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-pink-500 mr-1"></span>Home Equity</span>` : ""}
+          <span><span class="inline-block w-3 h-0.5 bg-sky-400 align-middle mr-1"></span>Liquid NW</span>
+          ${hist.some(h => Number(h.debt || 0) > 0) ? `<span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-rose-500 mr-1"></span>ST Debt</span>` : ""}
+        </div>
       </div>
 
       <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
-        <h2 class="text-sm font-semibold text-slate-100">5-Bucket Allocation Mix (${accounts.length ? "Live" : escHtml_(latest.label)})</h2>
-        ${mix.map(m => {
-          const pct = liveTotal > 0 ? (m.val / liveTotal) * 100 : 0;
-          return `
-            <div class="text-xs space-y-1">
-              <div class="flex justify-between gap-2">
-                <span class="font-medium text-slate-200">${m.name}</span>
-                <strong class="tabular-nums shrink-0">${fmt0(m.val)} (${pct.toFixed(1)}%)</strong>
-              </div>
-              ${progressBar({ height: "h-2.5", segments: [{ pct: Math.max(0, pct), color: m.color }] })}
-            </div>`;
-        }).join("")}
+        <div class="flex flex-wrap items-baseline justify-between gap-1">
+          <h2 class="text-sm font-semibold text-slate-100">5-Bucket Allocation Mix (${accounts.length ? "Live" : escHtml_(latest.label)})</h2>
+          ${wtdCashYield > 0 ? `<span class="text-xs text-slate-400 tabular-nums">Cash+Yield avg ${wtdCashYield.toFixed(2)}%</span>` : ""}
+        </div>
+        <div class="flex flex-col sm:flex-row items-center gap-4">
+          ${renderAllocDonutSvg_(mix, liveTotal)}
+          <div class="w-full flex-1 space-y-2">
+            ${mix.map(m => {
+              const pct = liveTotal > 0 ? (m.val / liveTotal) * 100 : 0;
+              return `
+                <div class="text-xs space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-medium text-slate-200 flex items-center gap-1.5 min-w-0">
+                      <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${m.color}"></span>
+                      <span class="truncate">${m.name.split(" (")[0]}</span>
+                    </span>
+                    <strong class="tabular-nums shrink-0">${fmt0(m.val)} (${pct.toFixed(1)}%)</strong>
+                  </div>
+                  ${progressBar({ height: "h-1.5", segments: [{ pct: Math.max(0, pct), color: m.color }] })}
+                </div>`;
+            }).join("")}
+          </div>
+        </div>
       </div>
     </div>
 
     ${signals.length ? `
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+    <div id="nwSignals" class="grid grid-cols-1 md:grid-cols-2 gap-3">
       ${signals.map(sig => alertBanner({ tone: sig.tone, title: sig.title, body: sig.body, leftAccent: true })).join("")}
     </div>` : ""}
 
     ${accounts.length ? `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
+    <div id="nwAccounts" class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <div>
           <h2 class="text-sm font-semibold text-slate-100">Live Accounts &amp; Holdings (${filteredAccounts.length})</h2>
@@ -1767,21 +2575,28 @@ function renderNetWorthTab(wb) {
         ${filteredAccounts.map(a => {
           const share = liveTotal ? (a.valueSgd / liveTotal) * 100 : 0;
           const yldDisp = a.yieldRate ? `${(a.yieldRate * 100).toFixed(2)}%` : "—";
+          const unitsTxt = Number(a.units || 0) > 1 && Number(a.unitPrice || 0) > 0
+            ? `${Number(a.units).toLocaleString("en-SG")} sh × ${escHtml_(a.currency || "USD")} ${Number(a.unitPrice).toFixed(2)}`
+            : "";
           return `
             <div class="fc-surface-2 border border-slate-800 rounded-lg p-3 space-y-1.5">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
-                  <div class="text-xs font-semibold text-slate-100 truncate">${escHtml_(a.name)}</div>
-                  <div class="text-xs text-slate-400">${escHtml_(a.institution)} • ${escHtml_(a.bucket)}</div>
+                  <div class="text-xs font-semibold text-slate-100 break-words">${escHtml_(a.name)}</div>
+                  <div class="text-xs text-slate-400">${escHtml_(a.institution)} • ${escHtml_(a.bucket)}${a.owner ? ` • ${escHtml_(a.owner)}` : ""}</div>
+                  ${unitsTxt ? `<div class="text-xs text-violet-300 tabular-nums">${unitsTxt}</div>` : ""}
                 </div>
                 <div class="text-right shrink-0">
                   <div class="text-xs font-bold tabular-nums ${a.valueSgd < 0 ? "text-rose-300" : "text-slate-100"}">${fmt0(a.valueSgd)}</div>
                   <div class="text-xs text-slate-400 tabular-nums">${share.toFixed(1)}% • ${yldDisp}</div>
                 </div>
               </div>
-              <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/70">
-                ${statusBadge(escHtml_(a.liquidity), liqTone(a.liquidity))}
-                ${a.notes ? `<span class="text-xs text-slate-400 truncate">${escHtml_(a.notes)}</span>` : ""}
+              <div class="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-slate-800/70">
+                <div class="flex items-center gap-1.5">
+                  ${statusBadge(escHtml_(a.liquidity), liqTone(a.liquidity))}
+                  ${a.verified ? `<span class="text-xs text-slate-400 tabular-nums">${escHtml_(a.verified)}</span>` : ""}
+                </div>
+                ${a.notes ? `<span class="text-xs text-slate-400 break-words">${escHtml_(a.notes)}</span>` : ""}
               </div>
             </div>`;
         }).join("")}
@@ -1804,9 +2619,15 @@ function renderNetWorthTab(wb) {
             ${filteredAccounts.map(a => {
               const share = liveTotal ? (a.valueSgd / liveTotal) * 100 : 0;
               const yldDisp = a.yieldRate ? `${(a.yieldRate * 100).toFixed(2)}%` : "—";
+              const unitsTxt = Number(a.units || 0) > 1 && Number(a.unitPrice || 0) > 0
+                ? `${Number(a.units).toLocaleString("en-SG")} units × ${escHtml_(a.currency || "USD")} ${Number(a.unitPrice).toFixed(2)}`
+                : "";
               return `
                 <tr class="border-b border-slate-800/70">
-                  <td class="py-2 pr-3 font-medium text-slate-100 whitespace-nowrap">${escHtml_(a.name)} <span class="text-slate-400 font-normal">• ${escHtml_(a.institution)}</span></td>
+                  <td class="py-2 pr-3 font-medium text-slate-100 whitespace-nowrap">
+                    <div>${escHtml_(a.name)} <span class="text-slate-400 font-normal">• ${escHtml_(a.institution)}</span></div>
+                    ${(a.owner || a.verified || unitsTxt) ? `<div class="text-xs font-normal text-slate-400 tabular-nums">${[a.owner, unitsTxt, a.verified ? `Ver ${a.verified}` : ""].filter(Boolean).map(escHtml_).join(" • ")}</div>` : ""}
+                  </td>
                   <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${escHtml_(a.bucket)}</td>
                   <td class="py-2 px-2 text-center">${statusBadge(escHtml_(a.liquidity), liqTone(a.liquidity))}</td>
                   <td class="py-2 px-2 text-right font-semibold tabular-nums ${a.valueSgd < 0 ? "text-rose-300" : "text-slate-100"}">${fmt0(a.valueSgd)}</td>
@@ -1821,24 +2642,49 @@ function renderNetWorthTab(wb) {
     </div>` : ""}
 
     ${ssb.length ? `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto shadow-sm shadow-black/25">
-      <div class="flex flex-wrap justify-between items-baseline gap-1 mb-2.5">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
+      <div class="flex flex-wrap justify-between items-baseline gap-1">
         <h2 class="text-sm font-semibold text-slate-100">SSB Redemption Priority Queue (Lowest Current Yield First)</h2>
-        <span class="text-xs text-slate-400">Redeem #1 first when funding Reno / Housing</span>
+        <span class="text-xs text-slate-400 tabular-nums">Redeem #1 first • Total ${fmt0(ssbTotal)}</span>
       </div>
-      <table class="w-full text-xs border-collapse">
-        <thead><tr class="border-b border-slate-800 text-slate-400 uppercase tracking-wider"><th class="text-left py-1.5">Priority</th><th class="text-left py-1.5">SSB Issue</th><th class="text-right py-1.5">Principal</th><th class="text-right py-1.5">Latest Yr %</th><th class="text-right py-1.5">10Y Avg %</th></tr></thead>
-        <tbody>
-          ${ssb.map((s, idx) => `
-            <tr class="border-b border-slate-800/70">
-              <td class="py-1.5 font-semibold ${idx===0 ? "text-amber-300" : "text-slate-400"}">#${idx+1} ${idx===0 ? "(Redeem First)" : ""}</td>
-              <td class="py-1.5 font-medium text-slate-100">${escHtml_(s.issue)}</td>
-              <td class="py-1.5 text-right tabular-nums">${fmt0(s.amount)}</td>
-              <td class="py-1.5 text-right tabular-nums">${s.curRate.toFixed(2)}%</td>
-              <td class="py-1.5 text-right tabular-nums text-slate-400">${s.avgRate.toFixed(2)}%</td>
-            </tr>`).join("")}
-        </tbody>
-      </table>
+      <!-- Mobile Stacked SSB Cards (<640px) -->
+      <div class="sm:hidden space-y-2">
+        ${ssb.map((s, idx) => `
+          <div class="fc-surface-2 border ${idx === 0 ? "border-amber-500/40" : "border-slate-800"} rounded-lg p-3 flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <span class="font-bold ${idx === 0 ? "text-amber-300" : "text-slate-400"}">#${idx + 1}</span>
+                <span class="font-semibold text-slate-100">${escHtml_(s.issue)}</span>
+                ${idx === 0 ? statusBadge("Redeem First", "warn") : ""}
+              </div>
+              <div class="text-xs text-slate-400 tabular-nums mt-0.5">Latest ${s.curRate.toFixed(2)}% • 10Y Avg ${s.avgRate.toFixed(2)}%</div>
+            </div>
+            <div class="font-bold tabular-nums text-slate-100 shrink-0">${fmt0(s.amount)}</div>
+          </div>`).join("")}
+      </div>
+      <!-- Desktop Table (>=640px) -->
+      <div class="hidden sm:block overflow-x-auto">
+        <table class="w-full text-xs border-collapse">
+          <thead><tr class="border-b border-slate-800 text-slate-400 uppercase tracking-wider"><th class="text-left py-1.5">Priority</th><th class="text-left py-1.5">SSB Issue</th><th class="text-right py-1.5">Principal</th><th class="text-right py-1.5">Latest Yr %</th><th class="text-right py-1.5">10Y Avg %</th></tr></thead>
+          <tbody>
+            ${ssb.map((s, idx) => `
+              <tr class="border-b border-slate-800/70">
+                <td class="py-1.5 font-semibold ${idx === 0 ? "text-amber-300" : "text-slate-400"}">#${idx + 1} ${idx === 0 ? "(Redeem First)" : ""}</td>
+                <td class="py-1.5 font-medium text-slate-100">${escHtml_(s.issue)}</td>
+                <td class="py-1.5 text-right tabular-nums">${fmt0(s.amount)}</td>
+                <td class="py-1.5 text-right tabular-nums">${s.curRate.toFixed(2)}%</td>
+                <td class="py-1.5 text-right tabular-nums text-slate-400">${s.avgRate.toFixed(2)}%</td>
+              </tr>`).join("")}
+          </tbody>
+          <tfoot>
+            <tr class="border-t border-slate-700 text-slate-200 font-semibold">
+              <td class="py-1.5" colspan="2">Total SSB Holdings (${ssb.length})</td>
+              <td class="py-1.5 text-right tabular-nums">${fmt0(ssbTotal)}</td>
+              <td class="py-1.5" colspan="2"></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
     </div>` : ""}`;
 }
 
@@ -1849,8 +2695,10 @@ function setTapChip_(c) { activeTapChip = c; renderApp(); }
 function setSimVal_(v) { activeSimVal = v; renderApp(); }
 
 function isAnnualFeePosting_(t) {
-  const d = String((t && t.desc) || "").toLowerCase();
-  const s = String((t && t.subHabit) || "").toLowerCase();
+  if (!t) return false;
+  if (String(t.category || "").trim() === "Card Fees") return true;
+  const d = String(t.desc || "").toLowerCase();
+  const s = String(t.subHabit || "").toLowerCase();
   return d.includes("annual membership fee") || d.includes("annual fee - basic") || d.includes("gst on annual") || d.includes("gst charges sr") || s.includes("annual fee");
 }
 
