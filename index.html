@@ -727,6 +727,40 @@ function resolveInsOwner(wb) {
   return activeInsOwner;
 }
 
+function parseInsDocs_(wb) {
+  return (wb && wb.cardRules || [])
+    .filter(r => r.shortName === "__INSDOC__")
+    .map(r => {
+      const [folder = "Finance/Insurance/", status = "", cadence = "", lastUpdated = ""] = String(r.rewardType || "").split("|");
+      const badge = Number(r.annualFee || 0);
+      return {
+        raw: r,
+        title: r.fullName,
+        category: r.bank,
+        owner: String(r.last4 || "").trim(),
+        folder: folder || "Finance/Insurance/",
+        status: status || (badge > 0 ? "missing" : "verified"),
+        cadence,
+        lastUpdated,
+        badge,
+        priority: r.bonusRate || "",
+        portal: r.deadline || "",
+        why: r.verdict || "",
+        steps: r.rule || ""
+      };
+    });
+}
+
+function filterInsDocsForScope_(wb, scope = selectedScope) {
+  const docs = parseInsDocs_(wb);
+  if (scope !== "household") return docs;
+  return docs.filter(d => {
+    const isPersonalFolder = /\/personal\//i.test(d.folder) || /^payslip\//i.test(d.folder) || /^personal\b/i.test(d.category);
+    if (isPersonalFolder) return false;
+    return /household/i.test(d.folder) || /household/i.test(d.category) || /housing\//i.test(d.folder) || /[&|]/.test(d.owner);
+  });
+}
+
 /* Navigation & Control State Setters */
 function setScope_(scope) {
   selectedScope = scope;
@@ -735,6 +769,7 @@ function setScope_(scope) {
   nwLiqFilter = "ALL";
   recurringChannelFilter = "ALL";
   activeInsOwner = "AUTO";
+  insPortableOnly = false;
   renderApp();
 }
 function setTab_(tab) { activeTab = tab; renderApp(); }
@@ -772,9 +807,8 @@ function renderHeaderControls(wb) {
   const missingStmtsCount = (wb.cardRules || [])
     .filter(r => r.shortName === "__STMT__")
     .reduce((sum, r) => sum + Number(r.annualFee || 0), 0);
-  const missingInsDocsCount = (wb.cardRules || [])
-    .filter(r => r.shortName === "__INSDOC__")
-    .reduce((sum, r) => sum + Number(r.annualFee || 0), 0);
+  const missingInsDocsCount = filterInsDocsForScope_(wb, selectedScope)
+    .reduce((sum, d) => sum + d.badge, 0);
   const totalMissingDocs = missingStmtsCount + missingInsDocsCount;
 
   const tabs = [
@@ -818,19 +852,6 @@ function renderHeaderControls(wb) {
         ${pools.map(pl => `<option value="${escHtml_(pl)}" ${activePool===pl?'selected':''}>Pool: ${escHtml_(pl)}</option>`).join("")}
       </select>` : ""}
     `;
-  } else if (activeTab === "ins") {
-    const owners = insIndividualOwners(wb);
-    const resolved = resolveInsOwner(wb);
-    const opts = [...owners, "ALL"];
-    sub.innerHTML = segmentedControl({
-      ariaLabel: "Insurance owner view",
-      onClickFn: "setInsOwner_",
-      active: resolved,
-      options: opts.map(o => ({
-        id: o,
-        label: o === "ALL" ? "🏠 Couple &amp; Shared" : `👤 ${escHtml_(o)}`
-      }))
-    });
   } else {
     sub.innerHTML = "";
   }
@@ -1404,8 +1425,10 @@ function collectNextActions_(wb) {
 
   // 2. Insurance renewals (__INS__), review actions & synergies (__INSMETA__)
   (wb.cardRules || []).filter(r => r.shortName === "__INS__").forEach(r => {
-    const ver = String(r.rewardType || "").split("|").pop()?.trim() === "yes";
-    if (!ver) return;
+    const [rawOwner = "", layer = "", , verFlag = ""] = String(r.rewardType || "").split("|");
+    if (verFlag.trim() !== "yes") return;
+    const owner = rawOwner.trim();
+    const isJoint = layer.trim() === "Household" || owner.includes("&") || owner.includes("|");
     const days = daysUntil_(parseFlexDate_(r.deadline));
     if (days !== null && days >= -7 && days <= 60) {
       const urgent = days <= 30;
@@ -1416,6 +1439,8 @@ function collectNextActions_(wb) {
         priority: urgent ? 1 : 2,
         badge: urgent ? `Renews ${dTxt}` : `${dTxt}`,
         label: shortName,
+        owner: isJoint ? "" : owner,
+        days,
         tab: "ins",
         tabHint: "Cover"
       });
@@ -1440,6 +1465,7 @@ function collectNextActions_(wb) {
           priority: isUrgent ? 0 : 2,
           badge: isUrgent ? "Urgent" : "Plan",
           label: shortSeg,
+          owner,
           tab: "ins",
           tabHint: "Cover"
         });
@@ -1453,6 +1479,7 @@ function collectNextActions_(wb) {
           priority: urgent ? 1 : 2,
           badge: `${days}d`,
           label: String(r.bank || "Insurance trigger"),
+          days,
           tab: "ins",
           tabHint: "Cover"
         });
@@ -1503,11 +1530,11 @@ function collectNextActions_(wb) {
 
   // 4. Missing docs count (__STMT__ + __INSDOC__)
   const missingStmts = (wb.cardRules || []).filter(r => r.shortName === "__STMT__").reduce((s, r) => s + Number(r.annualFee || 0), 0);
-  const pendingInsDocs = (wb.cardRules || []).filter(r => r.shortName === "__INSDOC__" && Number(r.annualFee || 0) > 0);
-  const missingInsDocs = pendingInsDocs.reduce((s, r) => s + Number(r.annualFee || 0), 0);
+  const pendingInsDocs = filterInsDocsForScope_(wb, selectedScope).filter(d => d.badge > 0);
+  const missingInsDocs = pendingInsDocs.reduce((s, d) => s + d.badge, 0);
   const totalMissing = missingStmts + missingInsDocs;
   if (totalMissing > 0) {
-    const hasUrgentDoc = pendingInsDocs.some(r => /within\s+1\s*mo|post-\d{1,2}\s+\w+|urgent/i.test(`${r.bonusRate || ""} ${r.rule || ""}`));
+    const hasUrgentDoc = pendingInsDocs.some(d => /within\s+1\s*mo|post-\d{1,2}\s+\w+|urgent/i.test(`${d.priority} ${d.steps}`));
     const breakdown = missingStmts > 0 && missingInsDocs > 0 ? ` (${missingInsDocs} ins, ${missingStmts} stmt)` : "";
     pushAction({
       tone: hasUrgentDoc ? "bad" : "warn",
@@ -3929,6 +3956,48 @@ function copyInsPlaybook(btn) {
   }
 }
 
+const LS_DOCS_CHECKED = "fc_docs_checked_v1";
+const checkedDocsSession = new Set((() => {
+  try {
+    const raw = sessionStorage.getItem(LS_DOCS_CHECKED);
+    return raw ? JSON.parse(raw) : [];
+  } catch (_) { return []; }
+})());
+
+function toggleDocDone_(docKey) {
+  if (!docKey) return;
+  if (checkedDocsSession.has(docKey)) checkedDocsSession.delete(docKey);
+  else checkedDocsSession.add(docKey);
+  try {
+    sessionStorage.setItem(LS_DOCS_CHECKED, JSON.stringify(Array.from(checkedDocsSession)));
+  } catch (_) {}
+  renderApp();
+}
+
+function copyDocPath_(pathText) {
+  if (!pathText) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(pathText)
+      .then(() => showToast(`Copied folder path: ${pathText}`, "good"))
+      .catch(() => showToast("Could not copy folder path.", "bad"));
+  }
+}
+
+function renderCompletionRingSvg_(pct, strokeHex = "#10b981") {
+  const clamped = Math.min(100, Math.max(0, Number(pct) || 0));
+  const r = 16;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - clamped / 100);
+  return `
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" class="shrink-0">
+      <circle cx="22" cy="22" r="${r}" fill="none" stroke="#1e293b" stroke-width="4" />
+      <circle cx="22" cy="22" r="${r}" fill="none" stroke="${strokeHex}" stroke-width="4"
+        stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"
+        transform="rotate(-90 22 22)" />
+      ${clamped >= 99.9 ? `<path d="M16.5 22.5l3.5 3.5 7.5-7.5" fill="none" stroke="${strokeHex}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+    </svg>`;
+}
+
 function renderInsuranceTab(wb) {
   const allPolicies = (wb.cardRules || [])
     .filter(r => r.shortName === "__INS__")
@@ -4014,10 +4083,36 @@ function renderInsuranceTab(wb) {
   if (!allPolicies.length) {
     return emptyState({
       icon: "🛡️",
-      title: "No insurance policies loaded yet",
-      body: `Open <button type="button" onclick="activeTab='docs';renderApp()" class="text-sky-400 underline font-semibold">📋 Missing Docs</button> for step-by-step upload instructions.`
+      title: `No insurance policies loaded in ${escHtml_(wb.title || "this scope")} yet`,
+      body: `Open <button type="button" onclick="setTab_('docs')" class="text-sky-400 underline font-semibold">📋 Missing Docs</button> for step-by-step upload instructions.`
     });
   }
+
+  const insProfRow = (wb.cardRules || []).find(r => r.shortName === "__INSPROF__") || null;
+  const insProf = insProfRow ? (() => {
+    const [romDate = "", childDate = "", partnerDate = ""] = String(insProfRow.last4 || "").split("|").map(s => s.trim());
+    const [retireNote = "", hospPrefNote = ""] = String(insProfRow.rule || "").split("||").map(s => s.trim());
+    const revDate = parseFlexDate_(insProfRow.deadline);
+    const reviewedDays = revDate ? Math.floor((Date.now() - revDate.getTime()) / 86400000) : null;
+    return {
+      primaryOwner: String(insProfRow.fullName || "").trim(),
+      wardPref: String(insProfRow.bank || "").trim(),
+      romDate,
+      childDate,
+      partnerDate,
+      maritalNotes: String(insProfRow.rewardType || "").trim(),
+      healthNotes: String(insProfRow.bonusRate || "").trim(),
+      horizonAge: Number(insProfRow.minSpend || 0),
+      fiDropTarget: Number(insProfRow.cap || 0),
+      parentsMonthly: Number(insProfRow.annualFee || 0),
+      lastReviewed: String(insProfRow.deadline || "").trim(),
+      reviewedDays,
+      isStale: reviewedDays !== null && reviewedDays > 365,
+      careerNotes: String(insProfRow.verdict || "").trim(),
+      retireNote,
+      hospPrefNote
+    };
+  })() : null;
 
   const owners = insIndividualOwners(wb);
   const resolvedOwner = resolveInsOwner(wb);
@@ -4026,19 +4121,47 @@ function renderInsuranceTab(wb) {
   const reviewByOwner = {};
   allMeta.filter(m => m.kind === "review").forEach(m => { reviewByOwner[m.owner] = m; });
 
+  // Wealth / Net Worth linkage (graceful fallback when Personal NW is absent)
   const personalWb = getWB("personal");
+  const accounts = (wb.accounts && wb.accounts.length)
+    ? wb.accounts
+    : ((personalWb && personalWb.accounts) || []);
   const nwHist = (wb.nwHistory && wb.nwHistory.length)
     ? wb.nwHistory
     : ((personalWb && personalWb.nwHistory) || []);
   const latestNw = nwHist.length ? nwHist[nwHist.length - 1] : null;
-  const liquidBufferSgd = latestNw ? Number(latestNw.liquid || 0) : 0;
+  const liquidBufferSgd = accounts.length
+    ? accounts.filter(a => a.liquidity === "Liquid").reduce((s, a) => s + Number(a.valueSgd || 0), 0)
+    : (latestNw ? Number(latestNw.liquid || 0) : 0);
+  const liveCash = accounts.length
+    ? accounts.filter(a => a.bucket === "Liquid Cash").reduce((s, a) => s + Number(a.valueSgd || 0), 0)
+    : (latestNw ? Number(latestNw.netCash || 0) : 0);
+  const liveYield = accounts.length
+    ? accounts.filter(a => a.bucket === "Liquid Yield").reduce((s, a) => s + Number(a.valueSgd || 0), 0)
+    : (latestNw ? Number(latestNw.stInv || 0) : 0);
+  const liveEquities = accounts.length
+    ? accounts.filter(a => a.bucket === "Liquid Equities").reduce((s, a) => s + Number(a.valueSgd || 0), 0)
+    : (latestNw ? Number(latestNw.stocks || 0) : 0);
+
+  const goalRules = (wb.cardRules && wb.cardRules.some(r => r.shortName === "__WGOAL__"))
+    ? wb.cardRules
+    : ((personalWb && personalWb.cardRules) || []);
+  const committedGoalTotal = goalRules
+    .filter(r => r.shortName === "__WGOAL__" && (r.bonusRate === "Committed" || r.verdict === "Committed"))
+    .reduce((s, r) => s + Number(r.minSpend || 0), 0);
+  const hasCushionBreakdown = (liveCash + liveYield + liveEquities) > 0;
+  const uncommittedCashYield = Math.max(0, liveCash + liveYield - committedGoalTotal);
+
+  const wProfRow = (wb.cardRules || []).find(r => r.shortName === "__WPROF__")
+    || ((personalWb && personalWb.cardRules) || []).find(r => r.shortName === "__WPROF__")
+    || null;
+  const takeHomeMonthly = wProfRow ? Number(wProfRow.minSpend || 0) : 0;
 
   const isJointPol = p => p.layer === "Household" || p.owner.includes("&") || p.owner.includes("|");
 
   function formatExpiryLines(expStr) {
     const raw = String(expStr || "").trim();
     if (!raw) return ["—"];
-    // Split component expiries like "12 Dec 2058 (ECI: 12 Dec 2044)" onto clean lines
     const m = raw.match(/^([^(]+)\(([^)]+)\)$/);
     if (m) {
       const main = m[1].trim();
@@ -4049,13 +4172,13 @@ function renderInsuranceTab(wb) {
   }
 
   function linkifyContact(str) {
-    let out = String(str || "");
-    out = out.replace(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g,
-      '<a href="mailto:$1" class="text-sky-400 underline hover:text-sky-300">$1</a>');
+    let out = escHtml_(String(str || ""));
     out = out.replace(/(\+65[\s-]?\d{4}[\s-]?\d{4}|1800[\s-]?\d{3}[\s-]?\d{4}|\b[689]\d{3}[\s-]?\d{4}\b)/g, m => {
       const tel = m.replace(/[\s-]/g, "");
-      return `<a href="tel:${tel}" class="text-sky-400 underline hover:text-sky-300 whitespace-nowrap">${m}</a>`;
+      return `<a href="tel:${tel}" class="inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 hover:text-sky-200 font-medium tabular-nums whitespace-nowrap transition">${m}</a>`;
     });
+    out = out.replace(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g,
+      '<a href="mailto:$1" class="inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 hover:text-sky-200 font-medium break-all transition">$1</a>');
     return out;
   }
 
@@ -4066,7 +4189,10 @@ function renderInsuranceTab(wb) {
       const parts = p.contact.split("•").map(s => s.trim()).filter(Boolean);
       const shortName = p.name.split("(")[0].trim();
       parts.forEach(part => {
-        const digits = (part.match(/\d{8,}/g) || []).join(",");
+        const stripped = part.replace(/[\s-]+/g, "");
+        const digits = (stripped.match(/\d{8,}/g) || [])
+          .map(d => d.replace(/^65(\d{8})$/, "$1"))
+          .join(",");
         const normKey = digits || part.toLowerCase();
         if (!byKey.has(normKey)) {
           byKey.set(normKey, { label: part, policies: new Set([shortName]) });
@@ -4147,26 +4273,135 @@ function renderInsuranceTab(wb) {
     };
   }
 
+  function calcCappedDis(portAmt, workAmt, capSgd, forcePortable = insPortableOnly) {
+    const rawWork = forcePortable ? 0 : workAmt;
+    const rawTotal = portAmt + rawWork;
+    const capped = !forcePortable && capSgd > 0 && rawTotal > capSgd;
+    const effTotal = capped ? capSgd : rawTotal;
+    const effWork = Math.max(0, effTotal - portAmt);
+    return { effTotal, effWork, rawWork, capped };
+  }
+
+  function countPortablePillars(prof) {
+    if (!prof || !prof.hasPolicies) return { ready: 0, total: 6 };
+    const tEci = prof.tgts.eci || {};
+    const tLci = prof.tgts.lci || {};
+    const tDis = prof.tgts.disability || {};
+    const tLtc = prof.tgts.ltc || {};
+    const tDth = prof.tgts.death || {};
+    const checks = [
+      Boolean(prof.portHosp),
+      (tEci.targetSgd <= 0 && tEci.selfInsurable) || prof.portEci >= (tEci.targetSgd || 0),
+      (tLci.targetSgd || 0) > 0 ? prof.portLci >= tLci.targetSgd : prof.portLci > 0,
+      (tDis.targetSgd || 0) > 0 ? prof.portDis >= tDis.targetSgd : prof.portDis > 0,
+      prof.portLtc >= (tLtc.targetSgd || 0) || (Boolean(tLtc.selfInsurable) && prof.portLtc > 0 && prof.portLtc >= (tLtc.targetSgd || 0) * 0.75),
+      (tDth.targetSgd || 0) > 0 ? prof.portDeath >= tDth.targetSgd : prof.portDeath > 0
+    ];
+    return { ready: checks.filter(Boolean).length, total: 6 };
+  }
+
+  function detectClaimCues(prof) {
+    if (!prof || !prof.hasPolicies) return { hasTpd60: false, accelReduction: 0, postCiDeath: 0 };
+    const tLci = prof.tgts.lci || {};
+    const tDis = prof.tgts.disability || {};
+    const tDth = prof.tgts.death || {};
+    const combinedText = [
+      tDth.rationale, tDis.rationale, tLci.rationale,
+      ...prof.policies.map(p => p.coverage)
+    ].join(" ");
+    const hasTpd60 = /60\s*days?.*continuation|continuation.*60\s*days?/i.test(combinedText);
+    const accelReduction = prof.policies
+      .filter(p => p.layer !== "Company" && p.death > 0 && p.lci > 0 && /accelerat/i.test(`${p.coverage} ${tLci.rationale || ""}`))
+      .reduce((s, p) => s + Math.min(p.death, p.lci), 0);
+    const postCiDeath = Math.max(0, prof.portDeath - accelReduction);
+    return { hasTpd60, accelReduction, postCiDeath };
+  }
+
+  function formatHorizonTag(t) {
+    const parts = [];
+    if (t.stepDownYear && t.stepDownYear !== "—") {
+      parts.push(t.stepDownYear === "Lifetime" ? "Lifetime" : `to ${t.stepDownYear}`);
+    }
+    if (t.horizonAge > 0 && t.horizonAge < 99 && t.stepDownYear !== "Lifetime") {
+      parts.push(`Age ${t.horizonAge}`);
+    }
+    return parts.length ? `(${parts.join(", ")})` : "";
+  }
+
+  function renderCushionHtml(compact = false) {
+    if (hasCushionBreakdown) {
+      return `
+        <div class="rounded-lg fc-surface-2 border border-slate-800 divide-y divide-slate-800/70 tabular-nums text-xs">
+          <div class="px-3 py-2 flex items-center justify-between gap-2">
+            <span class="text-slate-400">Uncommitted Cash+Yield${committedGoalTotal > 0 ? ` <span class="text-slate-400">(net of S$${fmtShortK_(committedGoalTotal)} goals)</span>` : ""}</span>
+            <span class="font-semibold text-emerald-300 shrink-0">${fmt0(uncommittedCashYield)}</span>
+          </div>
+          ${!compact && liveEquities > 0 ? `
+          <div class="px-3 py-2 flex items-center justify-between gap-2 bg-slate-950/60">
+            <span class="text-slate-400">Liquid Equities Backstop</span>
+            <span class="font-semibold text-violet-300 shrink-0">${fmt0(liveEquities)}</span>
+          </div>` : ""}
+        </div>`;
+    }
+    if (liquidBufferSgd > 0) {
+      return `
+        <div class="px-3 py-2 rounded-lg fc-surface-2 border border-slate-800 flex items-center justify-between gap-2 tabular-nums text-xs">
+          <span class="text-slate-400">Liquid NW Self-Insurance Cushion</span>
+          <span class="font-semibold text-emerald-300">${fmt0(liquidBufferSgd)}</span>
+        </div>`;
+    }
+    return "";
+  }
+
+  function renderSynergiesBlock() {
+    if (!synergyItems.length) return "";
+    return sectionCard({
+      title: "🤝 Upcoming Triggers &amp; Shared Unlocks",
+      subtitle: "Dated life-stage &amp; property milestones from policy metadata",
+      bodyHtml: `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          ${synergyItems.map(syn => {
+            const metaChips = [];
+            if (syn.date) metaChips.push(statusBadge(escHtml_(syn.date), "info"));
+            if (syn.totalSgd > 0) metaChips.push(statusBadge(`<span class="tabular-nums">${fmt0(syn.totalSgd)}</span>`, "good"));
+            if (syn.monthlySgd > 0) metaChips.push(statusBadge(`<span class="tabular-nums">${fmt(syn.monthlySgd)}/mo</span>`, "neutral"));
+            return `
+              <div class="p-3 rounded-lg fc-surface-2 border border-slate-800 space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                  <div class="font-bold text-slate-100">${escHtml_(syn.title)}</div>
+                  <div class="flex flex-wrap items-center gap-1">${metaChips.join("")}</div>
+                </div>
+                <div class="text-xs font-semibold text-violet-300">${escHtml_(syn.verdict)}</div>
+                <p class="text-slate-400 leading-relaxed">${escHtml_(syn.note)}</p>
+              </div>`;
+          }).join("")}
+        </div>`
+    });
+  }
+
   function renderIndividualScenarios(ownerName) {
     const prof = summarizeOwner(ownerName);
     if (!prof.hasPolicies) {
       const rev = reviewByOwner[ownerName];
-      return emptyState({
-        icon: "📋",
-        title: `${escHtml_(ownerName)} — ${rev ? escHtml_(rev.title) : "Onboarding Pending"}`,
-        body: rev && rev.note ? escHtml_(rev.note) : "No verified policy schedules uploaded yet. Zero figures are assumed until PDFs are added.",
-        actionHtml: `<button type="button" onclick="activeTab='docs';renderApp()" class="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold bg-sky-700 hover:bg-sky-600 text-white transition">Open Step-by-Step Upload Checklist →</button>`
-      });
+      return `
+        ${emptyState({
+          icon: "📋",
+          title: `${escHtml_(ownerName)} — ${rev ? escHtml_(rev.title) : "Partner policies not loaded yet"}`,
+          body: rev && rev.note ? escHtml_(rev.note) : "No verified policy schedules uploaded yet. Zero figures are assumed until PDFs are added.",
+          actionHtml: `<button type="button" onclick="setTab_('docs')" class="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold bg-sky-700 hover:bg-sky-600 text-white transition">Open Step-by-Step Upload Checklist →</button>`
+        })}
+        ${renderSynergiesBlock()}`;
     }
 
-    const tHosp = prof.tgts.hospital || { targetText: "Restructured A-Ward", stepDownYear: "Lifetime", strategyNote: "", rationale: "" };
-    const tEci  = prof.tgts.eci || { targetSgd: 0, stepDownYear: "—", strategyNote: "", rationale: "" };
-    const tLci  = prof.tgts.lci || { targetSgd: 0, stepDownYear: "—", strategyNote: "", rationale: "" };
-    const tDis  = prof.tgts.disability || { targetSgd: 0, stepDownYear: "—", strategyNote: "", rationale: "" };
-    const tLtc  = prof.tgts.ltc || { targetSgd: 0, stepDownYear: "Lifetime", strategyNote: "", rationale: "" };
-    const tDth  = prof.tgts.death || { targetSgd: 0, stepDownYear: "—", strategyNote: "", rationale: "" };
+    const tHosp = prof.tgts.hospital || { targetText: "Restructured A-Ward", horizonAge: 99, stepDownYear: "Lifetime", strategyNote: "", rationale: "" };
+    const tEci  = prof.tgts.eci || { targetSgd: 0, horizonAge: 50, stepDownYear: "—", strategyNote: "", rationale: "" };
+    const tLci  = prof.tgts.lci || { targetSgd: 0, horizonAge: 65, stepDownYear: "—", strategyNote: "", rationale: "" };
+    const tDis  = prof.tgts.disability || { targetSgd: 0, horizonAge: 65, stepDownYear: "—", strategyNote: "", rationale: "" };
+    const tLtc  = prof.tgts.ltc || { targetSgd: 0, horizonAge: 99, stepDownYear: "Lifetime", strategyNote: "", rationale: "" };
+    const tDth  = prof.tgts.death || { targetSgd: 0, horizonAge: 65, stepDownYear: "—", strategyNote: "", rationale: "" };
 
-    // C1: Dynamic "Lost if you leave your job" summary banner when Portable-Only is active
+    const cues = detectClaimCues(prof);
+
     const lostItems = [];
     if (prof.workHosp) lostItems.push(`Employer Medical (${prof.workHosp})`);
     if (prof.workDis > 0) lostItems.push(`${fmt0(prof.workDis)}/mo Work Disability`);
@@ -4192,15 +4427,6 @@ function renderInsuranceTab(wb) {
           : "No portable Hospital Shield policy recorded yet.")
       : (tHosp.strategyNote || tHosp.rationale);
 
-    function calcCappedDis(portAmt, workAmt, capSgd) {
-      const rawWork = insPortableOnly ? 0 : workAmt;
-      const rawTotal = portAmt + rawWork;
-      const capped = !insPortableOnly && capSgd > 0 && rawTotal > capSgd;
-      const effTotal = capped ? capSgd : rawTotal;
-      const effWork = Math.max(0, effTotal - portAmt);
-      return { effTotal, effWork, rawWork, capped };
-    }
-
     // 2. Critical Illness Scenario Card (Early + Severe)
     const eciEff = prof.portEci + (insPortableOnly ? 0 : prof.workEci);
     const lciEff = prof.portLci + (insPortableOnly ? 0 : prof.workLci);
@@ -4225,7 +4451,7 @@ function renderInsuranceTab(wb) {
       : (disEffOk ? statusBadge("⚡ Work-Boosted", "info") : statusBadge("⚠️ Gap Detected", "bad"));
     const disPols = prof.policies.filter(p => (p.dis > 0 || p.ltc > 0) && (!insPortableOnly || p.layer !== "Company"));
     const disNote = insPortableOnly
-      ? `Portable income floor: ${fmt0(prof.portDis)}/mo to ${tDis.stepDownYear} + ${fmt0(prof.portLtc)}/mo lifetime Daily Living Care (ADL).`
+      ? `Portable income floor: ${fmt0(prof.portDis)}/mo ${formatHorizonTag(tDis)} + ${fmt0(prof.portLtc)}/mo lifetime Daily Living Care (ADL).`
       : (tDis.strategyNote || tLtc.strategyNote);
 
     // 4. Death / TPD & Mortgage Scenario Card
@@ -4244,7 +4470,6 @@ function renderInsuranceTab(wb) {
           : `Portable Death / TPD payout: ${fmt0(prof.portDeath)} (employer group life excluded).`)
       : (tDth.strategyNote || tDth.rationale);
 
-    // Ancillary secondary cover (Property Fire + Personal Accident / Travel)
     const ancillaryPols = allPolicies.filter(p =>
       p.verified && p.ancillary && (p.owner === ownerName || isJointPol(p))
     );
@@ -4252,7 +4477,7 @@ function renderInsuranceTab(wb) {
     return `
       ${lostBanner}
 
-      <!-- 2x2 Laptop Scenario Coverage Grid (items-start prevents neighbor stretching) -->
+      <!-- 2x2 Laptop Scenario Coverage Grid -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
 
         <!-- SCENARIO 1: HOSPITAL & SURGERY -->
@@ -4307,33 +4532,27 @@ function renderInsuranceTab(wb) {
             </div>
 
             <div class="space-y-3 text-xs">
-              <div class="space-y-1">
+              <div class="space-y-1.5">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
-                  <span class="text-slate-300 font-medium">Early-Stage CI <span class="text-slate-400 font-normal">(to ${escHtml_(tEci.stepDownYear)})</span></span>
+                  <span class="text-slate-300 font-medium">Early-Stage CI <span class="text-slate-400 font-normal">${escHtml_(formatHorizonTag(tEci))}</span></span>
                   ${eciSelfInsuredOnly
-                    ? `<span class="tabular-nums"><strong class="text-emerald-300 text-sm">${eciEff > 0 ? `${fmt0(eciEff)} bonus` : "Self-Insured"}</strong> <span class="text-slate-400">${eciEff > 0 ? "• Self-Insured" : "• S$0 target"}</span></span>`
+                    ? `<span class="tabular-nums"><strong class="text-emerald-300 text-sm">${eciEff > 0 ? `${fmt0(eciEff)} bonus` : "Self-Insured"}</strong> <span class="text-slate-400">• S$0 target</span></span>`
                     : `<span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(eciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tEci.targetSgd)} target</span></span>`}
                 </div>
                 ${eciSelfInsuredOnly
-                  ? twoToneBar(eciEff > 0 ? eciEff : 1, 0, eciEff > 0 ? eciEff : 1)
+                  ? `<div>${statusBadge(eciEff > 0 ? `✅ Self-Insured + S$${fmtShortK_(eciEff)} Bonus Rider` : "✅ 100% Self-Insured (S$0 target)", "good")}</div>`
                   : twoToneBar(prof.portEci, prof.workEci, tEci.targetSgd)}
-                ${tEci.targetBasis ? `<div class="text-xs text-slate-400">${escHtml_(tEci.targetBasis)}</div>` : ""}
               </div>
 
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
-                  <span class="text-slate-300 font-medium">Severe CI &amp; Cancer Drugs <span class="text-slate-400 font-normal">(to ${escHtml_(tLci.stepDownYear)})</span></span>
+                  <span class="text-slate-300 font-medium">Severe CI &amp; Cancer Drugs <span class="text-slate-400 font-normal">${escHtml_(formatHorizonTag(tLci))}</span></span>
                   <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(lciEff)}</strong> <span class="text-slate-400">/ ${fmt0(tLci.targetSgd)} target</span></span>
                 </div>
                 ${twoToneBar(prof.portLci, prof.workLci, tLci.targetSgd)}
-                ${tLci.targetBasis ? `<div class="text-xs text-slate-400">${escHtml_(tLci.targetBasis)}</div>` : ""}
               </div>
 
-              ${liquidBufferSgd > 0 ? `
-              <div class="px-3 py-2 rounded-lg fc-surface-2 border border-slate-800 flex items-center justify-between gap-2 tabular-nums">
-                <span class="text-slate-400">Liquid NW Self-Insurance Cushion</span>
-                <span class="font-semibold text-emerald-300">${fmt0(liquidBufferSgd)}</span>
-              </div>` : ""}
+              ${renderCushionHtml(false)}
             </div>
           </div>
 
@@ -4343,6 +4562,8 @@ function renderInsuranceTab(wb) {
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Step-Down Plan (${ciPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
                 ${ciPols.map(p => `<div><strong class="text-slate-200">${escHtml_(p.name)}</strong> (${escHtml_(p.expiry)}) — ${escHtml_(p.coverage)}</div>`).join("")}
+                ${tEci.targetBasis ? `<div class="pt-1"><strong>Early CI Basis:</strong> ${escHtml_(tEci.targetBasis)}</div>` : ""}
+                ${tLci.targetBasis ? `<div><strong>Severe CI Basis:</strong> ${escHtml_(tLci.targetBasis)}</div>` : ""}
                 ${tEci.rationale ? `<div class="pt-1"><strong>Early-Stage CI:</strong> ${escHtml_(tEci.rationale)}</div>` : ""}
                 ${tLci.rationale ? `<div><strong>Severe CI:</strong> ${escHtml_(tLci.rationale)}</div>` : ""}
               </div>
@@ -4364,7 +4585,7 @@ function renderInsuranceTab(wb) {
             <div class="space-y-3 text-xs">
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
-                  <span class="text-slate-300 font-medium">Working-Age Income <span class="text-slate-400 font-normal">(to ${escHtml_(tDis.stepDownYear)})</span></span>
+                  <span class="text-slate-300 font-medium">Working-Age Income <span class="text-slate-400 font-normal">${escHtml_(formatHorizonTag(tDis))}</span></span>
                   <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(disEff)}/mo</strong> <span class="text-slate-400">/ ${fmt0(tDis.targetSgd)}/mo target</span></span>
                 </div>
                 ${twoToneBar(prof.portDis, disCalc.effWork, tDis.targetSgd)}
@@ -4373,17 +4594,16 @@ function renderInsuranceTab(wb) {
                     ? ` · <span class="text-sky-300">●</span> +${fmt0(disCalc.effWork)}/mo work${disCalc.capped ? ` (${fmt0(disCalc.rawWork)}/mo capped at ${fmt0(tDis.combinedCapSgd)}/mo)` : ""}`
                     : (prof.workDis > 0 ? " (employer cover excluded)" : "")}
                 </div>
-                ${tDis.targetBasis ? `<div class="text-xs text-slate-400">Target basis: ${escHtml_(tDis.targetBasis)}</div>` : ""}
               </div>
 
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
-                  <span class="text-slate-300 font-medium">Daily Living Care (ADL) <span class="text-slate-400 font-normal">(${escHtml_(tLtc.stepDownYear)})</span></span>
+                  <span class="text-slate-300 font-medium">Daily Living Care (ADL) <span class="text-slate-400 font-normal">(${escHtml_(tLtc.stepDownYear || "Lifetime")})</span></span>
                   <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(ltcEff)}/mo</strong> <span class="text-slate-400">/ ${fmt0(tLtc.targetSgd)}/mo benchmark</span></span>
                 </div>
                 ${twoToneBar(prof.portLtc, prof.workLtc, tLtc.targetSgd)}
                 <div class="text-xs text-slate-400 tabular-nums">
-                  ${ltcGap > 0 && tLtc.selfInsurable ? `<span class="text-emerald-300 font-medium">${fmt0(ltcGap)}/mo self-insured</span> • ` : ""}${escHtml_(tLtc.targetBasis || "100% MediSave-funded")}
+                  ${ltcGap > 0 && tLtc.selfInsurable ? `<span class="text-emerald-300 font-medium">${fmt0(ltcGap)}/mo self-insured</span> • ` : ""}100% MediSave-funded
                 </div>
               </div>
             </div>
@@ -4395,6 +4615,7 @@ function renderInsuranceTab(wb) {
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Payout Terms (${disPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
                 ${disPols.map(p => `<div><strong class="text-slate-200">${escHtml_(p.name)}</strong> (${escHtml_(p.layer)}) — ${escHtml_(p.coverage)}</div>`).join("")}
+                ${tDis.targetBasis ? `<div class="pt-1"><strong>Target Basis:</strong> ${escHtml_(tDis.targetBasis)}</div>` : ""}
                 ${tDis.rationale ? `<div class="pt-1"><strong>Working-Age Income:</strong> ${escHtml_(tDis.rationale)}</div>` : ""}
                 ${tLtc.rationale ? `<div><strong>Daily Living Care:</strong> ${escHtml_(tLtc.rationale)}</div>` : ""}
               </div>
@@ -4416,17 +4637,16 @@ function renderInsuranceTab(wb) {
             <div class="space-y-2.5 text-xs">
               <div class="space-y-1">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5">
-                  <span class="text-slate-300 font-medium">Lump-Sum Payout <span class="text-slate-400 font-normal">(Term to ${escHtml_(tDth.stepDownYear)})</span></span>
+                  <span class="text-slate-300 font-medium">Lump-Sum Payout <span class="text-slate-400 font-normal">${escHtml_(formatHorizonTag(tDth))}</span></span>
                   <span class="tabular-nums"><strong class="text-slate-100 text-sm">${fmt0(dthEff)}</strong> <span class="text-slate-400">/ ${fmt0(tDth.targetSgd)} target</span></span>
                 </div>
                 ${twoToneBar(prof.portDeath, prof.workDeath, tDth.targetSgd)}
                 <div class="text-xs text-slate-400 tabular-nums">
                   <span class="text-emerald-300">●</span> ${fmt0(prof.portDeath)} portable${!insPortableOnly && prof.workDeath > 0 ? ` · <span class="text-sky-300">●</span> +${fmt0(prof.workDeath)} employer group life` : ""}
                 </div>
-                ${tDth.targetBasis ? `<div class="text-xs text-slate-400">Target basis: ${escHtml_(tDth.targetBasis)}</div>` : ""}
               </div>
 
-              ${(mortShare > 0 || liquidBufferSgd > 0) ? `
+              ${(mortShare > 0 || liquidBufferSgd > 0 || hasCushionBreakdown) ? `
               <div class="rounded-lg fc-surface-2 border border-slate-800 divide-y divide-slate-800/70 tabular-nums">
                 ${mortShare > 0 ? `
                 <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2">
@@ -4437,11 +4657,29 @@ function renderInsuranceTab(wb) {
                   <span class="text-slate-400">2. Net Insurance Left for Family</span>
                   <span class="font-semibold ${netFamilyIns >= 0 ? "text-slate-100" : "text-rose-300"}">${netFamilyIns >= 0 ? "+" : ""}${fmt0(netFamilyIns)}${!insPortableOnly && prof.workDeath > 0 && mortSurplus >= 0 ? ` <span class="text-slate-400 font-normal text-xs">(${fmt0(mortSurplus)} portable)</span>` : ""}</span>
                 </div>` : ""}
-                ${liquidBufferSgd > 0 ? `
+                ${hasCushionBreakdown ? `
+                <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 bg-slate-950/60">
+                  <span class="text-slate-400">${mortShare > 0 ? "3." : "1."} Plus Estate Uncommitted Cash+Yield / Equities</span>
+                  <span class="font-semibold text-emerald-300">+${fmt0(uncommittedCashYield)} <span class="text-slate-400 font-normal text-xs">+ ${fmt0(liveEquities)} eq</span></span>
+                </div>` : (liquidBufferSgd > 0 ? `
                 <div class="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 bg-slate-950/60">
                   <span class="text-slate-400">${mortShare > 0 ? "3." : "1."} Plus Estate Liquid Net Worth</span>
                   <span class="font-semibold text-emerald-300">+${fmt0(liquidBufferSgd)} <span class="text-slate-400 font-normal text-xs">(unlocked on death)</span></span>
-                </div>` : ""}
+                </div>` : "")}
+              </div>` : ""}
+
+              ${(cues.accelReduction > 0 || cues.hasTpd60) ? `
+              <div class="space-y-1.5">
+                ${cues.accelReduction > 0 ? alertBanner({
+                  tone: "warn",
+                  title: "⚠️ CI Acceleration Catch",
+                  body: `<span class="tabular-nums">A ${fmt0(cues.accelReduction)} Severe CI claim accelerates Term Death/TPD, reducing portable cover from ${fmt0(prof.portDeath)} to <strong>${fmt0(cues.postCiDeath)}</strong>${mortShare > 0 && cues.postCiDeath < mortShare ? ` (${fmt0(cues.postCiDeath - mortShare)} vs. mortgage share; estate NW backstops)` : ""}.</span>`
+                }) : ""}
+                ${cues.hasTpd60 ? alertBanner({
+                  tone: "info",
+                  title: "⏱️ TPD 60-Day Continuation Rule",
+                  body: "If claiming Term TPD, exercise Disability Income Continuation of Coverage within <strong>60 days</strong> (no medical check) so monthly payouts continue."
+                }) : ""}
               </div>` : ""}
             </div>
           </div>
@@ -4452,6 +4690,7 @@ function renderInsuranceTab(wb) {
               <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Details &amp; Step-Down Plan (${dthPols.length})</summary>
               <div class="mt-2 space-y-1.5 pl-2 border-l-2 border-slate-800">
                 ${dthPols.map(p => `<div><strong class="text-slate-200">${escHtml_(p.name)}</strong> (${escHtml_(p.layer)} • ${escHtml_(p.expiry)}) — ${escHtml_(p.coverage)}</div>`).join("")}
+                ${tDth.targetBasis ? `<div class="pt-1"><strong>Target Basis:</strong> ${escHtml_(tDth.targetBasis)}</div>` : ""}
                 ${tDth.rationale ? `<div class="pt-1">${escHtml_(tDth.rationale)}</div>` : ""}
               </div>
             </details>
@@ -4461,7 +4700,6 @@ function renderInsuranceTab(wb) {
       </div>
 
       ${ancillaryPols.length ? `
-      <!-- Slim Secondary Protection Strip -->
       <div class="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm shadow-black/25">
         <span class="text-slate-400 font-semibold uppercase tracking-wider">Secondary Cover</span>
         <div class="flex flex-wrap items-center gap-2">
@@ -4472,17 +4710,20 @@ function renderInsuranceTab(wb) {
             </span>`;
           }).join("")}
         </div>
-      </div>` : ""}`;
+      </div>` : ""}
+
+      ${renderSynergiesBlock()}`;
   }
 
   function renderCoupleOverview() {
     const profiles = owners.map(o => summarizeOwner(o));
+    const missingOwners = profiles.filter(p => !p.hasPolicies);
     const cellFor = (prof, scenarioKey) => {
       if (!prof.hasPolicies) {
-        return `<span class="text-slate-400 whitespace-nowrap">📋 Pending Docs</span>`;
+        return `<span class="text-slate-400">📋 Pending Docs</span>`;
       }
       if (scenarioKey === "hosp") {
-        if (!insPortableOnly && prof.workHosp) return `<span class="text-emerald-300 font-semibold whitespace-nowrap">⚡ S$0 Co-Pay (Work)</span><div class="text-xs text-slate-400">${escHtml_(prof.portHosp)}</div>`;
+        if (!insPortableOnly && prof.workHosp) return `<span class="text-emerald-300 font-semibold md:whitespace-nowrap">⚡ S$0 Co-Pay (Work)</span><div class="text-xs text-slate-400">${escHtml_(prof.portHosp)}</div>`;
         return `<span class="text-emerald-300 font-semibold">✅ ${escHtml_(prof.portHosp || "Covered")}</span>`;
       }
       if (scenarioKey === "ci") {
@@ -4492,25 +4733,21 @@ function renderInsuranceTab(wb) {
         const eHave = prof.portEci + (insPortableOnly ? 0 : prof.workEci);
         const lHave = prof.portLci + (insPortableOnly ? 0 : prof.workLci);
         const ok = (eTgt <= 0 || eHave >= eTgt) && lHave >= lTgt;
-        return `<span class="${ok ? "text-emerald-300" : "text-rose-300"} font-semibold tabular-nums whitespace-nowrap">${ok ? "✅" : "⚠️"} ${fmt0(lHave)} Severe</span>
+        return `<span class="${ok ? "text-emerald-300" : "text-rose-300"} font-semibold tabular-nums md:whitespace-nowrap">${ok ? "✅" : "⚠️"} ${fmt0(lHave)} Severe</span>
                 <div class="text-xs text-slate-400 tabular-nums">${eTgt <= 0 && eTgtObj.selfInsurable ? (eHave > 0 ? `Early: Self-Insured (+${fmt0(eHave)})` : "Early: Self-Insured") : `Early: ${fmt0(eHave)}`}</div>`;
       }
       if (scenarioKey === "dis") {
         const dTgtObj = prof.tgts.disability || {};
         const dTgt = dTgtObj.targetSgd || 0;
-        const rawWork = insPortableOnly ? 0 : prof.workDis;
-        const capSgd = dTgtObj.combinedCapSgd || 0;
-        const rawTotal = prof.portDis + rawWork;
-        const capped = !insPortableOnly && capSgd > 0 && rawTotal > capSgd;
-        const dHave = capped ? capSgd : rawTotal;
-        const ok = dHave >= dTgt;
-        return `<span class="${ok ? "text-emerald-300" : "text-rose-300"} font-semibold tabular-nums whitespace-nowrap">${ok ? "✅" : "⚠️"} ${fmt0(dHave)}/mo${capped ? " (capped)" : ""}</span>
+        const dCalc = calcCappedDis(prof.portDis, prof.workDis, dTgtObj.combinedCapSgd || 0);
+        const ok = dCalc.effTotal >= dTgt;
+        return `<span class="${ok ? "text-emerald-300" : "text-rose-300"} font-semibold tabular-nums md:whitespace-nowrap">${ok ? "✅" : "⚠️"} ${fmt0(dCalc.effTotal)}/mo${dCalc.capped ? " (capped)" : ""}</span>
                 <div class="text-xs text-slate-400 tabular-nums">${fmt0(prof.portDis)}/mo port • Care ${fmt0(prof.portLtc)}/mo</div>`;
       }
       const dthTgt = (prof.tgts.death && prof.tgts.death.targetSgd) || 0;
       const dthHave = prof.portDeath + (insPortableOnly ? 0 : prof.workDeath);
       const ok = dthHave >= dthTgt;
-      return `<span class="${ok ? "text-emerald-300" : "text-rose-300"} font-semibold tabular-nums whitespace-nowrap">${ok ? "✅" : "⚠️"} ${fmt0(dthHave)}</span>
+      return `<span class="${ok ? "text-emerald-300" : "text-rose-300"} font-semibold tabular-nums md:whitespace-nowrap">${ok ? "✅" : "⚠️"} ${fmt0(dthHave)}</span>
               <div class="text-xs text-slate-400 tabular-nums">${fmt0(prof.portDeath)} portable</div>`;
     };
 
@@ -4547,8 +4784,8 @@ function renderInsuranceTab(wb) {
                     <td class="py-2.5 px-2">${cellFor(pr, "death")}</td>
                     <td class="py-2.5 pl-2 text-right whitespace-nowrap">
                       ${pr.hasPolicies
-                        ? `<button type="button" onclick="activeInsOwner='${escOwner}';renderApp()" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold transition">Open 2×2 →</button>`
-                        : `<button type="button" onclick="activeTab='docs';renderApp()" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold transition">Onboarding →</button>`}
+                        ? `<button type="button" onclick="setInsOwner_('${escOwner}')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold transition">Open 2×2 →</button>`
+                        : `<button type="button" onclick="setTab_('docs')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold transition">Onboarding →</button>`}
                     </td>
                   </tr>`;
               }).join("")}
@@ -4565,19 +4802,26 @@ function renderInsuranceTab(wb) {
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-bold text-slate-100">👤 ${escHtml_(pr.owner)}</span>
                   ${pr.hasPolicies
-                    ? `<button type="button" onclick="activeInsOwner='${escOwner}';renderApp()" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 text-sky-300 font-semibold">Open 2×2 →</button>`
-                    : `<button type="button" onclick="activeTab='docs';renderApp()" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 font-semibold">Onboarding →</button>`}
+                    ? `<button type="button" onclick="setInsOwner_('${escOwner}')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 text-sky-300 font-semibold">Open 2×2 →</button>`
+                    : `<button type="button" onclick="setTab_('docs')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 font-semibold">Onboarding →</button>`}
                 </div>
-                <div class="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-800/70">
-                  <div><div class="text-xs text-slate-400">🏥 Hospital</div>${cellFor(pr, "hosp")}</div>
-                  <div><div class="text-xs text-slate-400">🎗️ Critical Illness</div>${cellFor(pr, "ci")}</div>
-                  <div><div class="text-xs text-slate-400">🦽 Disability</div>${cellFor(pr, "dis")}</div>
-                  <div><div class="text-xs text-slate-400">🏠 Death / Mortgage</div>${cellFor(pr, "death")}</div>
+                <div class="grid grid-cols-2 gap-2.5 pt-1.5 border-t border-slate-800/70">
+                  <div class="min-w-0 break-words"><div class="text-xs text-slate-400">🏥 Hospital</div>${cellFor(pr, "hosp")}</div>
+                  <div class="min-w-0 break-words"><div class="text-xs text-slate-400">🎗️ Critical Illness</div>${cellFor(pr, "ci")}</div>
+                  <div class="min-w-0 break-words"><div class="text-xs text-slate-400">🦽 Disability</div>${cellFor(pr, "dis")}</div>
+                  <div class="min-w-0 break-words"><div class="text-xs text-slate-400">🏠 Death / Mortgage</div>${cellFor(pr, "death")}</div>
                 </div>
               </div>`;
           }).join("")}
         </div>
       </div>
+
+      ${missingOwners.length ? emptyState({
+        icon: "📋",
+        title: "Partner policies not loaded yet",
+        body: `${missingOwners.map(m => escHtml_(m.owner)).join(", ")}: zero policy figures are assumed until schedules and CPF dashboards are uploaded.`,
+        actionHtml: `<button type="button" onclick="setTab_('docs')" class="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold bg-sky-700 hover:bg-sky-600 text-white transition">Open Partner Onboarding Checklist →</button>`
+      }) : ""}
 
       <!-- 2. Shared Mortgage Stress-Test & Spousal Synergies -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
@@ -4596,7 +4840,7 @@ function renderInsuranceTab(wb) {
               const pr = summarizeOwner(coOwner);
               const diff = pr.portDeath - mortgageMeta.shareSgd;
               return `
-                <div class="px-3 py-2 rounded-lg fc-surface-2 border border-slate-800 flex items-center justify-between gap-2 tabular-nums">
+                <div class="px-3 py-2 rounded-lg fc-surface-2 border border-slate-800 flex flex-wrap items-center justify-between gap-2 tabular-nums">
                   <span class="text-slate-300 font-medium">${escHtml_(coOwner)} Share (${fmt0(mortgageMeta.shareSgd)})</span>
                   ${pr.hasPolicies
                     ? `<span class="font-semibold ${diff >= 0 ? "text-emerald-300" : "text-rose-300"}">${diff >= 0 ? `✅ ${fmt0(pr.portDeath)} portable (+${fmt0(diff)})` : `⚠️ ${fmt0(pr.portDeath)} portable (${fmt0(diff)})`}</span>`
@@ -4626,22 +4870,113 @@ function renderInsuranceTab(wb) {
       </div>`;
   }
 
-  // Ledger scope: for an individual owner, show their policies + shared household policies
+  // Ledger scope: individual policies + shared household policies
   const ledgerPolicies = resolvedOwner === "ALL"
     ? allPolicies
     : allPolicies.filter(p => p.owner === resolvedOwner || isJointPol(p));
   const verPolicies = ledgerPolicies.filter(p => p.verified);
   const grossCashYr = verPolicies.reduce((s, p) => s + p.cashPrem, 0);
   const cashBonusYr = verPolicies.reduce((s, p) => s + p.cashBonus, 0);
-  const netCashYr   = Math.max(0, grossCashYr - cashBonusYr);
-  const medisaveYr  = verPolicies.reduce((s, p) => s + p.medisavePrem, 0);
+  const netCashYr = Math.max(0, grossCashYr - cashBonusYr);
+  const medisaveYr = verPolicies.reduce((s, p) => s + p.medisavePrem, 0);
+  const totalSurrenderVal = verPolicies.reduce((s, p) => s + p.surrenderVal, 0);
   const upcomingRenewals = verPolicies
     .filter(p => /^\d{4}-\d{2}-\d{2}$/.test(p.renewal))
     .sort((a, b) => a.renewal.localeCompare(b.renewal));
   const nextRen = upcomingRenewals[0] || null;
-  const activeReview = resolvedOwner === "ALL"
+
+  // Reuse collectNextActions_ for Insurance deadline chips
+  const insActionChips = collectNextActions_(wb)
+    .filter(a => a.tab === "ins" && (!a.owner || resolvedOwner === "ALL" || a.owner === resolvedOwner));
+  const urgentInsActions = insActionChips.filter(a => a.tone === "bad");
+
+  // Multi-owner review status pills
+  const reviewList = resolvedOwner === "ALL"
+    ? owners.map(o => reviewByOwner[o]).filter(Boolean)
+    : (reviewByOwner[resolvedOwner] ? [reviewByOwner[resolvedOwner]] : []);
+  const fallbackReview = resolvedOwner === "ALL"
     ? (allMeta.find(m => m.kind === "review") || null)
     : (reviewByOwner[resolvedOwner] || null);
+  const fallbackChips = (!insActionChips.length && fallbackReview && fallbackReview.note && !/^see missing docs/i.test(fallbackReview.note))
+    ? fallbackReview.note.split("•").map(s => s.trim()).filter(Boolean).map(seg => ({
+        tone: /within\s+1\s*mo|urgent/i.test(seg) ? "bad" : "warn",
+        badge: /within\s+1\s*mo|urgent/i.test(seg) ? "Urgent" : "Plan",
+        label: seg
+      }))
+    : [];
+  const deadlineChips = insActionChips.length ? insActionChips : fallbackChips;
+
+  // Top 4-tile KPI Strip computations
+  const loadedOwners = owners.map(o => summarizeOwner(o)).filter(p => p.hasPolicies);
+  const missingOwnersList = owners.filter(o => !summarizeOwner(o).hasPolicies);
+  const kpiOwnerName = resolvedOwner === "ALL"
+    ? (loadedOwners[0] ? loadedOwners[0].owner : (owners[0] || ""))
+    : resolvedOwner;
+  const kpiProf = kpiOwnerName ? summarizeOwner(kpiOwnerName) : null;
+  const portScore = countPortablePillars(kpiProf);
+
+  let kpi1Value = `${portScore.ready}/${portScore.total} pillars ready`;
+  let kpi1Tone = portScore.ready === portScore.total ? (urgentInsActions.length > 0 ? "warn" : "good") : (portScore.ready >= 4 ? "warn" : "bad");
+  let kpi1Sub = portScore.ready === portScore.total
+    ? (urgentInsActions.length > 0 ? `${urgentInsActions.length} urgent action${urgentInsActions.length > 1 ? "s" : ""} • 0 cover gaps` : "All 6 portable pillars covered")
+    : `${portScore.total - portScore.ready} portable gap${portScore.total - portScore.ready > 1 ? "s" : ""} detected`;
+
+  if (resolvedOwner === "ALL") {
+    if (!loadedOwners.length) {
+      kpi1Value = "0/6 pillars ready";
+      kpi1Tone = "warn";
+      kpi1Sub = "No partner policies loaded yet";
+    } else if (missingOwnersList.length) {
+      kpi1Tone = "warn";
+      kpi1Sub = `${loadedOwners.length}/${owners.length} loaded • ${missingOwnersList.map(o => escHtml_(o)).join(", ")} pending`;
+    }
+  } else if (!kpiProf || !kpiProf.hasPolicies) {
+    kpi1Value = "0/6 pillars ready";
+    kpi1Tone = "warn";
+    kpi1Sub = "Policy schedules pending upload";
+  }
+
+  const netCashMo = netCashYr / 12;
+  const payPct = takeHomeMonthly > 0 ? (netCashMo / takeHomeMonthly) * 100 : null;
+  const kpi2Sub = [
+    payPct !== null ? `${payPct.toFixed(1)}% of pay` : `${fmt0(netCashYr)}/yr net`,
+    `${fmt0(medisaveYr)}/yr MediSave`,
+    totalSurrenderVal > 0 ? `SV S$${fmtShortK_(totalSurrenderVal)}` : ""
+  ].filter(Boolean).join(" • ");
+
+  const nextRenDays = nextRen ? daysUntil_(parseFlexDate_(nextRen.renewal)) : null;
+  const kpi3Value = nextRen && nextRenDays !== null
+    ? (nextRenDays === 0 ? "Today" : (nextRenDays > 0 ? `In ${nextRenDays}d` : `${Math.abs(nextRenDays)}d ago`))
+    : "—";
+  const kpi3Tone = (nextRenDays !== null && nextRenDays <= 30) || urgentInsActions.length > 0 ? "warn" : "neutral";
+  const kpi3Sub = nextRen
+    ? `${escHtml_(nextRen.name.split("(")[0].trim())} • ${escHtml_(nextRen.renewal)}${urgentInsActions.length > 0 ? ` • ${urgentInsActions.length} urgent` : ""}`
+    : "No upcoming dated renewals";
+
+  let kpi4Value = "No Work Delta";
+  let kpi4Tone = "neutral";
+  let kpi4Sub = "100% portable cover";
+  if (kpiProf && kpiProf.hasPolicies) {
+    const workWardShort = kpiProf.workHosp ? (/private/i.test(kpiProf.workHosp) ? "Private" : kpiProf.workHosp.split("(")[0].trim()) : "";
+    const portWardShort = kpiProf.portHosp ? (/a-ward/i.test(kpiProf.portHosp) ? "A-Ward" : kpiProf.portHosp.split("•")[0].trim()) : "None";
+    const wardDelta = workWardShort ? `${workWardShort} → ${portWardShort}` : "";
+    const tDisKpi = (kpiProf.tgts && kpiProf.tgts.disability) || {};
+    const activeDis = calcCappedDis(kpiProf.portDis, kpiProf.workDis, tDisKpi.combinedCapSgd || 0, false).effTotal;
+    const dropDis = Math.max(0, activeDis - kpiProf.portDis);
+    const dropDeath = kpiProf.workDeath;
+    const hasWorkDelta = Boolean(wardDelta || dropDis > 0 || dropDeath > 0);
+    if (hasWorkDelta) {
+      kpi4Value = insPortableOnly
+        ? "Employer Off"
+        : (dropDeath > 0 ? `-S$${fmtShortK_(dropDeath)} Life` : (wardDelta || "Work Delta"));
+      kpi4Tone = insPortableOnly ? "warn" : "violet";
+      kpi4Sub = [
+        wardDelta,
+        dropDis > 0 ? `DI -${fmt0(dropDis)}/mo` : "",
+        dropDeath > 0 ? `Life -S$${fmtShortK_(dropDeath)}` : ""
+      ].filter(Boolean).join(" • ");
+    }
+  }
 
   const sortedLedger = ledgerPolicies.slice().sort((a, b) =>
     (a.verified === b.verified ? String(a.renewal).localeCompare(String(b.renewal)) : (a.verified ? -1 : 1))
@@ -4655,35 +4990,50 @@ function renderInsuranceTab(wb) {
         ? "good"
         : "violet";
 
-  // B1 + B2: Owner-scoped Emergency Claim Playbook + Deduplicated Clickable Contacts + Copy Text
-  const ownerPolsForPlaybook = resolvedOwner === "ALL"
+  // Unified Playbook scoping (individual personal policies + shared household policies)
+  const ownerPersonalPols = resolvedOwner === "ALL"
     ? verPolicies
     : verPolicies.filter(p => p.owner === resolvedOwner);
-  const dedupContacts = buildDeduplicatedContacts(verPolicies);
-  const hasWorkMed = ownerPolsForPlaybook.some(p => p.layer === "Company" && p.hosp);
-  const ciInsurers = Array.from(new Set(ownerPolsForPlaybook.filter(p => p.eci > 0 || p.lci > 0 || p.dis > 0 || p.ltc > 0 || p.death > 0).map(p => p.insurer)));
+  const sharedPols = verPolicies.filter(p => isJointPol(p));
+  const playbookScopePols = resolvedOwner === "ALL"
+    ? verPolicies
+    : (ownerPersonalPols.length ? verPolicies : sharedPols);
+  const dedupContacts = buildDeduplicatedContacts(playbookScopePols);
+  const hasWorkMed = ownerPersonalPols.some(p => p.layer === "Company" && p.hosp);
+  const ciInsurers = Array.from(new Set(playbookScopePols.filter(p => p.eci > 0 || p.lci > 0 || p.dis > 0 || p.ltc > 0 || p.death > 0).map(p => p.insurer)));
+  const playbookCues = detectClaimCues(kpiProf);
 
   LAST_PLAYBOOK_TEXT = [
     `EMERGENCY CLAIM SUMMARY (${resolvedOwner === "ALL" ? "Household" : resolvedOwner})`,
     `1) Hospital: ${hasWorkMed ? "Claim Employer Group Medical first (preserves personal no-claim discount). If using personal Shield, request Panel Pre-Auth / Letter of Guarantee." : "Request Panel Pre-Auth / Letter of Guarantee on personal Hospital Shield before admission."}`,
     `2) Critical Illness / Disability / Death: Notify ${ciInsurers.length ? ciInsurers.join(", ") : "insurers"} + Employer HR (if employed) + CPF Board.`,
+    ...(playbookCues.hasTpd60 ? ["3) TPD 60-Day Rule: Exercise Disability Income Continuation of Coverage within 60 days of any Term TPD claim."] : []),
     ``,
     `24/7 HOTLINES:`,
     ...dedupContacts.map(c => `- ${c.contactPlain} (${c.policiesLabel})`),
     ``,
     `ACTIVE POLICIES:`,
-    ...verPolicies.map(p => `- ${p.name} (${p.insurer} #${p.policyNo})`)
+    ...playbookScopePols.map(p => `- ${p.name} (${p.insurer} #${p.policyNo})`)
   ].join("\n");
 
-  const playbookHtml = ownerPolsForPlaybook.length === 0 && resolvedOwner !== "ALL"
-    ? `<div class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs text-slate-400">
-         <strong class="text-slate-200">🚨 Emergency Claim Playbook — ${escHtml_(resolvedOwner)}:</strong> No verified policies uploaded yet. Once policy schedules are added in <button type="button" onclick="activeTab='docs';renderApp()" class="text-sky-400 underline font-semibold">Missing Docs</button>, personalized claim steps and hotlines will appear here.
+  const playbookHtml = (resolvedOwner !== "ALL" && ownerPersonalPols.length === 0)
+    ? `<div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5 text-xs text-slate-400 shadow-sm shadow-black/25">
+         <div class="flex flex-wrap items-center justify-between gap-2">
+           <strong class="text-slate-200 text-sm">🚨 Emergency Claim Playbook — ${escHtml_(resolvedOwner)}</strong>
+           <button type="button" onclick="setTab_('docs')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-semibold transition">Open Missing Docs →</button>
+         </div>
+         <p class="leading-relaxed">Personal policy schedules for ${escHtml_(resolvedOwner)} are not uploaded yet.${sharedPols.length ? ` Shared property contacts (${sharedPols.map(p => escHtml_(p.name.split("(")[0].trim())).join(", ")}) are listed below.` : ""}</p>
+         ${dedupContacts.length ? `
+         <div class="p-3 rounded-lg fc-surface-2 border border-slate-800 space-y-2">
+           <div class="font-bold text-amber-300">Shared Property Hotlines</div>
+           <div class="space-y-2">${dedupContacts.map(c => `<div class="flex flex-wrap items-center gap-2">${c.contactHtml}<span class="text-slate-400">(${escHtml_(c.policiesLabel)})</span></div>`).join("")}</div>
+         </div>` : ""}
        </div>`
     : `<div class="bg-slate-900 border border-rose-500/35 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
          <div class="flex items-center justify-between flex-wrap gap-2">
            <div>
              <h2 class="text-sm font-semibold text-rose-300">🚨 Emergency Claim Playbook${resolvedOwner !== "ALL" ? ` — ${escHtml_(resolvedOwner)}` : ""}</h2>
-             <p class="text-xs text-slate-400">Step-by-step claim order for all 4 scenarios + tap-to-call hotlines</p>
+             <p class="text-xs text-slate-400">Step-by-step claim order + tap-to-call hotlines (positioned above ledger for fast crisis access)</p>
            </div>
            <button type="button" onclick="copyInsPlaybook(this)" class="min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition">📋 Copy Partner Summary</button>
          </div>
@@ -4702,32 +5052,71 @@ function renderInsuranceTab(wb) {
              <div class="font-bold text-sky-300">🎗️ Critical Illness • 🦽 Disability • 🏠 Death</div>
              <p class="text-slate-300 leading-relaxed"><strong>Critical Illness / Disability:</strong> Obtain specialist diagnosis report and file directly with <strong>${ciInsurers.length ? escHtml_(ciInsurers.join(" / ")) : "your insurer"}</strong>${!insPortableOnly && hasWorkMed ? " + Employer HR (Group Disability)" : ""}.</p>
              <p class="text-slate-300 leading-relaxed"><strong>Death / TPD:</strong> Notify personal Term/Whole Life insurer, <strong>CPF Board</strong> (DPS &amp; CPF Nomination), and Employer HR (Group Life / Survivor Income Benefit).</p>
+             ${playbookCues.hasTpd60 ? `<p class="text-amber-300 leading-relaxed"><strong>⏱️ TPD 60-Day Continuation:</strong> Exercise Disability Income Continuation within 60 days of a Term TPD payout (no medical check).</p>` : ""}
            </div>
          </div>
 
          <div class="p-3 rounded-lg fc-surface-2 border border-slate-800 space-y-2 text-xs">
            <div class="font-bold text-amber-300">24/7 Hotlines &amp; Servicing Contacts (Tap to Call / Email)</div>
-           <div class="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5 text-slate-300">
-             ${dedupContacts.map(c => `<div>• ${c.contactHtml} <span class="text-slate-400">(${escHtml_(c.policiesLabel)})</span></div>`).join("")}
+           <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-slate-300">
+             ${dedupContacts.map(c => `
+               <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                 ${c.contactHtml}
+                 <span class="text-xs text-slate-400 break-words">(${escHtml_(c.policiesLabel)})</span>
+               </div>`).join("")}
            </div>
          </div>
        </div>`;
 
-  return `
-    <!-- Slim Top Coverage Control Bar + Always-Visible Urgency Banner (A3 & A4) -->
-    <div class="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 space-y-2.5 shadow-sm shadow-black/25">
-      <div class="flex flex-wrap items-center justify-between gap-2.5">
-        <div class="flex flex-wrap items-center gap-2">
-          <h2 class="text-sm font-semibold text-slate-100">
-            ${resolvedOwner === "ALL" ? "Couple &amp; Shared Risk Overview" : `Scenario Protection — ${escHtml_(resolvedOwner)}`}
-          </h2>
-          ${activeReview ? statusBadge(escHtml_(activeReview.title), "neutral") : ""}
+  const ownerOpts = [...owners, "ALL"];
+  const profileSection = insProf ? `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs space-y-2 shadow-sm shadow-black/25">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5 tabular-nums">
+          <span class="text-slate-400 font-semibold uppercase tracking-wider mr-1">Life-Stage &amp; Horizon</span>
+          ${insProf.horizonAge > 0 ? statusBadge(`Horizon: Age ${insProf.horizonAge}`, "info") : ""}
+          ${insProf.fiDropTarget > 0 ? statusBadge(`Drop DI at S$${fmtShortK_(insProf.fiDropTarget)} FI`, "violet") : ""}
+          ${insProf.parentsMonthly > 0 ? statusBadge(`Parents: ${fmt0(insProf.parentsMonthly)}/mo`, "neutral") : ""}
+          ${insProf.romDate ? statusBadge(`💍 ROM ${escHtml_(insProf.romDate)}`, "info") : ""}
+          ${insProf.partnerDate ? statusBadge(`🤝 Onboarding ${escHtml_(insProf.partnerDate)}`, "warn") : ""}
+          ${insProf.childDate ? statusBadge(`👶 Child ${escHtml_(insProf.childDate)}`, "neutral") : ""}
         </div>
+        <div class="flex items-center gap-1.5">
+          ${insProf.lastReviewed ? statusBadge(`Assumptions ${escHtml_(insProf.lastReviewed)}`, insProf.isStale ? "warn" : "good") : ""}
+          ${insProf.isStale ? statusBadge("Review &gt;12mo", "warn") : ""}
+        </div>
+      </div>
+      <details class="text-slate-400">
+        <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Profile &amp; Self-Insurance Preferences (${escHtml_(insProf.wardPref || "Summary")})</summary>
+        <div class="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 pl-2 border-l-2 border-slate-800 text-slate-300">
+          ${insProf.maritalNotes ? `<div><strong class="text-slate-200">Household:</strong> ${escHtml_(insProf.maritalNotes)}</div>` : ""}
+          ${insProf.healthNotes ? `<div><strong class="text-slate-200">Health:</strong> ${escHtml_(insProf.healthNotes)}</div>` : ""}
+          ${insProf.careerNotes ? `<div><strong class="text-slate-200">Career:</strong> ${escHtml_(insProf.careerNotes)}</div>` : ""}
+          ${insProf.retireNote ? `<div><strong class="text-slate-200">Horizon Plan:</strong> ${escHtml_(insProf.retireNote)}</div>` : ""}
+          ${insProf.hospPrefNote ? `<div class="md:col-span-2"><strong class="text-slate-200">Care Preference:</strong> ${escHtml_(insProf.hospPrefNote)}</div>` : ""}
+        </div>
+      </details>
+    </div>` : "";
 
+  return `
+    <!-- Unified Compact Toolbar (Owner + Active Today / If Left Job Mode) + Deadline Chips -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-3 sm:p-4 space-y-2.5 shadow-sm shadow-black/25">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        ${segmentedControl({
+          ariaLabel: "Insurance owner view",
+          onClickFn: "setInsOwner_",
+          active: resolvedOwner,
+          fullWidthMobile: true,
+          options: ownerOpts.map(o => ({
+            id: o,
+            label: o === "ALL" ? "🏠 Couple &amp; Shared" : `👤 ${escHtml_(o)}`
+          }))
+        })}
         ${segmentedControl({
           ariaLabel: "Coverage portability mode",
           onClickFn: "setInsPortable_",
           active: insPortableOnly ? "portable" : "active",
+          fullWidthMobile: true,
           options: [
             { id: "active",   label: "💼 Active Today" },
             { id: "portable", label: "🛡️ If Left Job" }
@@ -4735,23 +5124,70 @@ function renderInsuranceTab(wb) {
         })}
       </div>
 
-      <!-- Color Legend (Visible on both Desktop & Mobile) -->
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
-        <span><span class="text-emerald-300">●</span> Portable (Personal / CPF)</span>
-        <span class="${insPortableOnly ? "opacity-45 line-through" : ""}"><span class="text-sky-300">●</span> Employer (Non-Portable)</span>
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span><span class="text-emerald-300">●</span> Portable (Personal / CPF)</span>
+          <span class="${insPortableOnly ? "opacity-45 line-through" : ""}"><span class="text-sky-300">●</span> Employer (Non-Portable)</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${reviewList.map(r => statusBadge(`${escHtml_(r.owner)}: ${escHtml_(r.verdict || r.title)}`, /pending/i.test(r.verdict) ? "warn" : "good")).join("")}
+        </div>
       </div>
 
-      ${(activeReview && activeReview.note) || nextRen ? alertBanner({
-        tone: "warn",
-        body: activeReview && activeReview.note ? `<strong class="text-amber-300">📌 Next Actions:</strong> ${escHtml_(activeReview.note)}` : "",
-        actionHtml: nextRen ? statusBadge(`<span class="tabular-nums">Next Renewal: ${escHtml_(nextRen.renewal)} (${escHtml_(nextRen.name.split("(")[0].trim())})</span>`, "warn") : ""
-      }) : ""}
+      ${deadlineChips.length ? `
+      <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/70">
+        <span class="text-xs font-semibold text-amber-300 mr-1">📌 Deadlines:</span>
+        ${deadlineChips.map(c => {
+          const t = getTone_(c.tone);
+          return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${t.bg} ${t.border} text-slate-200 max-w-full">
+            ${statusBadge(escHtml_(c.badge), c.tone)}
+            <span class="truncate">${escHtml_(c.label)}</span>
+          </span>`;
+        }).join("")}
+      </div>` : ""}
     </div>
+
+    <!-- Top 4-Tile KPI Strip -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      ${kpi({
+        label: "Portable-Only Verdict",
+        value: kpi1Value,
+        valueTone: kpi1Tone,
+        sub: kpi1Sub,
+        tone: kpi1Tone
+      })}
+      ${kpi({
+        label: "Net Cash Cost / Mo",
+        value: `${fmt0(netCashMo)}/mo`,
+        valueTone: "info",
+        sub: kpi2Sub,
+        tone: "info"
+      })}
+      ${kpi({
+        label: "Next Renewal / Deadline",
+        value: kpi3Value,
+        valueTone: kpi3Tone === "warn" ? "warn" : "",
+        sub: kpi3Sub,
+        tone: kpi3Tone
+      })}
+      ${kpi({
+        label: "If You Left Your Job",
+        value: kpi4Value,
+        valueTone: kpi4Tone,
+        sub: kpi4Sub,
+        tone: kpi4Tone
+      })}
+    </div>
+
+    ${profileSection}
 
     <!-- Main Coverage Content (Individual 2x2 Scenarios vs. Couple Overview) -->
     ${resolvedOwner === "ALL" ? renderCoupleOverview() : renderIndividualScenarios(resolvedOwner)}
 
-    <!-- Full Policy Ledger & Annual Renewal Calendar (A1 Desktop 4-Col Table + A2 Mobile Stacked Cards) -->
+    <!-- Emergency Claim Playbook & Contacts (Elevated Above Ledger) -->
+    ${playbookHtml}
+
+    <!-- Full Policy Ledger & Annual Renewal Calendar (Collapsed on Mobile <768px) -->
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -4759,20 +5195,21 @@ function renderInsuranceTab(wb) {
           <p class="text-xs text-slate-400">Sorted by upcoming renewal date</p>
         </div>
         <div class="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-          <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">Net Cash: <strong class="text-emerald-300">${fmt0(netCashYr / 12)}/mo</strong> <span class="text-slate-400">(${fmt0(netCashYr)}/yr)</span></span>
+          <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">Net Cash: <strong class="text-emerald-300">${fmt0(netCashMo)}/mo</strong> <span class="text-slate-400">(${fmt0(netCashYr)}/yr)</span></span>
           <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">Gross: <strong>${fmt0(grossCashYr)}/yr</strong></span>
           <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">MediSave: <strong class="text-sky-300">${fmt0(medisaveYr)}/yr</strong></span>
+          ${totalSurrenderVal > 0 ? `<span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">Surrender Val: <strong class="text-violet-300">${fmt0(totalSurrenderVal)}</strong></span>` : ""}
         </div>
       </div>
 
-      <!-- A1: Compact Desktop Table (Fits max-w-6xl with zero horizontal scroll) -->
+      <!-- Desktop 4-Col Table -->
       <div class="hidden md:block">
         <table class="w-full text-xs border-collapse">
           <thead>
             <tr class="border-b border-slate-800 text-slate-400 uppercase tracking-wider">
               <th class="text-left py-2 pr-3 w-[24%]">Policy &amp; Layer</th>
               <th class="text-left py-2 px-2">Key Coverage</th>
-              <th class="text-right py-2 px-2 w-[15%]">Annual Cost</th>
+              <th class="text-right py-2 px-2 w-[17%]">Annual Cost &amp; SV</th>
               <th class="text-left py-2 pl-3 w-[19%]">Renewal &amp; Expiry</th>
             </tr>
           </thead>
@@ -4784,13 +5221,16 @@ function renderInsuranceTab(wb) {
                 <td class="py-2.5 pr-3">
                   <div class="font-semibold text-slate-100">${escHtml_(p.name)}</div>
                   <div class="text-xs text-slate-400 mt-0.5">${escHtml_(p.insurer)} • ${escHtml_(p.policyNo)} (${escHtml_(p.owner)})</div>
-                  <div class="mt-1">${statusBadge(escHtml_(p.layer), layerToneFor(p.layer))}</div>
+                  <div class="mt-1 flex flex-wrap items-center gap-1">
+                    ${statusBadge(escHtml_(p.layer), layerToneFor(p.layer))}
+                    ${p.surrenderVal > 0 ? statusBadge(`<span class="tabular-nums">SV S$${fmtShortK_(p.surrenderVal)}</span>`, "violet") : ""}
+                  </div>
                 </td>
                 <td class="py-2.5 px-2 text-slate-300 leading-relaxed">${escHtml_(p.coverage)}</td>
                 <td class="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">
                   ${p.verified && p.netCashPrem > 0
                     ? `<div class="font-semibold ${p.cashBonus > 0 ? "text-emerald-300" : "text-slate-100"}">${fmt(p.netCashPrem)}</div>
-                       <div class="text-xs text-slate-400">${p.cashBonus > 0 ? `Gross ${fmt0(p.cashPrem)}` : "Cash"}</div>`
+                       <div class="text-xs text-slate-400">${p.cashBonus > 0 ? `Gross ${fmt0(p.cashPrem)} − ${fmt0(p.cashBonus)}` : "Cash"}</div>`
                     : ""}
                   ${p.verified && p.medisavePrem > 0
                     ? `<div class="font-semibold text-sky-300">${fmt(p.medisavePrem)}</div>
@@ -4811,39 +5251,45 @@ function renderInsuranceTab(wb) {
         </table>
       </div>
 
-      <!-- A2: Mobile Stacked Policy Cards (< 768px) -->
-      <div class="md:hidden space-y-2.5">
-        ${sortedLedger.map(p => {
-          const expLines = formatExpiryLines(p.expiry);
-          const costPill = !p.verified
-            ? `<span class="text-slate-400">Pending Doc</span>`
-            : p.netCashPrem > 0
-              ? `<span class="font-semibold ${p.cashBonus > 0 ? "text-emerald-300" : "text-slate-100"}">${fmt(p.netCashPrem)}/yr cash</span>`
-              : p.medisavePrem > 0
-                ? `<span class="font-semibold text-sky-300">${fmt(p.medisavePrem)}/yr MediSave</span>`
-                : `<span class="text-slate-400">S$0 (${escHtml_(p.funding)})</span>`;
-          return `
-          <div class="rounded-lg fc-surface-2 border border-slate-800 p-3 space-y-2 text-xs ${p.verified ? "" : "opacity-75"}">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <div class="font-semibold text-slate-100">${escHtml_(p.name)}</div>
-                <div class="text-xs text-slate-400">${escHtml_(p.insurer)} • ${escHtml_(p.policyNo)} (${escHtml_(p.owner)})</div>
+      <!-- Mobile Collapsible Policy Ledger (< 768px) -->
+      <details class="md:hidden space-y-2.5">
+        <summary class="min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-lg fc-surface-2 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer select-none">
+          <span>Show all ${sortedLedger.length} policies &amp; renewal dates</span>
+          <span class="text-slate-400 font-normal tabular-nums">${nextRen ? `Next: ${escHtml_(nextRen.renewal)}` : ""}</span>
+        </summary>
+        <div class="space-y-2.5 pt-2">
+          ${sortedLedger.map(p => {
+            const expLines = formatExpiryLines(p.expiry);
+            const costPill = !p.verified
+              ? `<span class="text-slate-400">Pending Doc</span>`
+              : p.netCashPrem > 0
+                ? `<span class="font-semibold ${p.cashBonus > 0 ? "text-emerald-300" : "text-slate-100"}">${fmt(p.netCashPrem)}/yr net${p.cashBonus > 0 ? ` <span class="text-slate-400 font-normal">(${fmt0(p.cashPrem)} − ${fmt0(p.cashBonus)})</span>` : ""}</span>`
+                : p.medisavePrem > 0
+                  ? `<span class="font-semibold text-sky-300">${fmt(p.medisavePrem)}/yr MediSave</span>`
+                  : `<span class="text-slate-400">S$0 (${escHtml_(p.funding)})</span>`;
+            return `
+            <div class="rounded-lg fc-surface-2 border border-slate-800 p-3 space-y-2 text-xs ${p.verified ? "" : "opacity-75"}">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-semibold text-slate-100">${escHtml_(p.name)}</div>
+                  <div class="text-xs text-slate-400">${escHtml_(p.insurer)} • ${escHtml_(p.policyNo)} (${escHtml_(p.owner)})</div>
+                </div>
+                <div class="flex flex-col items-end gap-1 shrink-0">
+                  ${statusBadge(escHtml_(p.layer), layerToneFor(p.layer))}
+                  ${p.surrenderVal > 0 ? statusBadge(`<span class="tabular-nums">SV S$${fmtShortK_(p.surrenderVal)}</span>`, "violet") : ""}
+                </div>
               </div>
-              ${statusBadge(escHtml_(p.layer), layerToneFor(p.layer))}
-            </div>
-            <div class="flex items-center justify-between gap-2 tabular-nums pt-1 border-t border-slate-800/70">
-              ${costPill}
-              <span class="font-semibold ${p.verified ? "text-amber-300" : "text-slate-400"}">Renews: ${p.verified ? escHtml_(p.renewal) : "Pending"}</span>
-            </div>
-            <div class="text-xs text-slate-400">Expiry: ${expLines.map(l => escHtml_(l)).join(" • ")}</div>
-            <p class="text-xs text-slate-300 leading-relaxed">${escHtml_(p.coverage)}</p>
-          </div>`;
-        }).join("")}
-      </div>
-    </div>
-
-    <!-- Emergency Claim Playbook & Contacts (B1 + B2) -->
-    ${playbookHtml}`;
+              <div class="flex flex-wrap items-center justify-between gap-2 tabular-nums pt-1 border-t border-slate-800/70">
+                ${costPill}
+                <span class="font-semibold ${p.verified ? "text-amber-300" : "text-slate-400"}">Renews: ${p.verified ? escHtml_(p.renewal) : "Pending"}</span>
+              </div>
+              <div class="text-xs text-slate-400">Expiry: ${expLines.map(l => escHtml_(l)).join(" • ")}</div>
+              <p class="text-xs text-slate-300 leading-relaxed">${escHtml_(p.coverage)}</p>
+            </div>`;
+          }).join("")}
+        </div>
+      </details>
+    </div>`;
 }
 
 /* TAB 6: Unified Missing Statements & Annual Refresh Playbook */
@@ -4869,26 +5315,14 @@ function renderMissingDocsTab(wb) {
       };
     });
 
-  const allInsDocs = (wb.cardRules || [])
-    .filter(r => r.shortName === "__INSDOC__")
-    .map(r => {
-      const [folder = "Finance/Insurance/", status = "", cadence = "", lastUpdated = ""] = String(r.rewardType || "").split("|");
-      const badge = Number(r.annualFee || 0);
-      return {
-        title: r.fullName,
-        category: r.bank,
-        owner: r.last4 || "",
-        folder: folder || "Finance/Insurance/",
-        status: status || (badge > 0 ? "missing" : "verified"),
-        cadence,
-        lastUpdated,
-        badge,
-        priority: r.bonusRate || "",
-        portal: r.deadline || "",
-        why: r.verdict || "",
-        steps: r.rule || ""
-      };
+  const allInsDocs = filterInsDocsForScope_(wb, selectedScope);
+  if (!stmts.length && !allInsDocs.length) {
+    return emptyState({
+      icon: "📋",
+      title: `No missing docs or statements in ${escHtml_(wb.title || "this scope")} yet`,
+      body: "Sync statements or add onboarding checklists for this scope to track pending documents here."
     });
+  }
 
   const pendingInsDocs = allInsDocs.filter(d => d.badge > 0);
   const verifiedInsDocs = allInsDocs.filter(d => d.badge === 0);
@@ -4911,6 +5345,73 @@ function renderMissingDocsTab(wb) {
     });
   });
   const pendingMonths = allMonths.filter(m => (missingByMonth[m] || []).length > 0);
+  const scopeFolderBase = `Finance/${selectedScope === "household" ? "Household" : "Personal"}/Statements/`;
+
+  function extractPortalHref(portalStr) {
+    const m = String(portalStr || "").match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:gov\.sg|com\.sg|com))\b/i);
+    return m ? { label: m[1], href: `https://${m[1]}` } : null;
+  }
+
+  function formatDocStepsHtml(stepsStr) {
+    const raw = String(stepsStr || "").trim();
+    if (!raw) return `<div class="text-slate-400">Follow portal download steps and upload PDF to target Drive folder.</div>`;
+    const parts = raw.split(/(?=\b\d+\)\s+)/).map(s => s.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      return `<ol class="space-y-1 text-slate-200 list-none">${parts.map(step => {
+        const cleaned = step.replace(/^\d+\)\s*/, "");
+        const idx = step.match(/^(\d+)\)/)?.[1] || "•";
+        return `<li class="flex items-start gap-2"><span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-bold text-[11px] shrink-0 tabular-nums">${escHtml_(idx)}</span><span class="leading-relaxed">${escHtml_(cleaned)}</span></li>`;
+      }).join("")}</ol>`;
+    }
+    const splitSemi = raw.split(/\s*;\s*/).map(s => s.trim()).filter(Boolean);
+    if (splitSemi.length > 1) {
+      return `<ul class="space-y-1 text-slate-200 list-disc list-inside">${splitSemi.map(s => `<li class="leading-relaxed">${escHtml_(s)}</li>`).join("")}</ul>`;
+    }
+    return `<div class="text-slate-200 leading-relaxed">${escHtml_(raw)}</div>`;
+  }
+
+  function renderDocChecklistCard(d, isPending) {
+    const docKey = `${selectedScope}:${d.title}`;
+    const isChecked = checkedDocsSession.has(docKey);
+    const portalLink = extractPortalHref(d.portal);
+    return `
+      <div class="p-3.5 rounded-xl fc-surface-2 border ${isChecked ? "border-emerald-500/40 opacity-75" : "border-slate-800"} space-y-2.5 text-xs">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <label class="inline-flex items-start gap-2.5 cursor-pointer select-none">
+              <input type="checkbox" ${isChecked ? "checked" : ""} data-dockey="${escHtml_(docKey)}" onchange="toggleDocDone_(this.dataset.dockey)" class="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-sky-500 shrink-0" />
+              <span class="font-bold text-slate-100 text-sm ${isChecked ? "line-through text-slate-400" : ""}">${escHtml_(d.title)}</span>
+            </label>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${statusBadge(`${escHtml_(d.category)} • ${escHtml_(d.owner)}`, "neutral")}
+            ${!isPending && d.lastUpdated ? statusBadge(`Verified ${escHtml_(d.lastUpdated)}`, "good") : ""}
+            ${statusBadge(escHtml_(d.priority), isPending ? "warn" : "info")}
+            ${isChecked ? statusBadge("Done (Session)", "good") : ""}
+          </div>
+        </div>
+
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+          <div class="text-xs font-semibold text-sky-300">${isPending ? "Steps" : "Refresh steps"} • ${escHtml_(d.portal)}</div>
+          ${formatDocStepsHtml(d.steps)}
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" data-path="${escHtml_(d.folder)}" onclick="copyDocPath_(this.dataset.path)" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium inline-flex items-center gap-1.5 transition">
+              <span>📁 Copy folder:</span>
+              <code class="text-sky-300 break-all">${escHtml_(d.folder)}</code>
+            </button>
+            ${portalLink ? `<a href="${escHtml_(portalLink.href)}" target="_blank" rel="noopener noreferrer" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-semibold inline-flex items-center gap-1 transition">↗ ${escHtml_(portalLink.label)}</a>` : ""}
+          </div>
+          ${d.why ? `
+          <details class="text-slate-400 w-full">
+            <summary class="cursor-pointer hover:text-slate-200 font-medium select-none">Why this doc matters</summary>
+            <p class="mt-1.5 pl-2 border-l-2 border-slate-800 text-slate-300 leading-relaxed">${escHtml_(d.why)}</p>
+          </details>` : ""}
+        </div>
+      </div>`;
+  }
 
   return `
     <!-- Top Summary KPIs -->
@@ -4925,9 +5426,10 @@ function renderMissingDocsTab(wb) {
       ${kpi({
         label: "Monthly Statement Coverage",
         value: stmts.length ? `${pct.toFixed(1)}%` : "—",
-        valueTone: pct >= 95 ? "good" : "warn",
-        sub: `${totalPorted} of ${totalExpected} active statements ported`,
-        tone: pct >= 95 ? "good" : "warn"
+        valueTone: stmts.length ? (pct >= 95 ? "good" : "warn") : "neutral",
+        sub: stmts.length ? `${totalPorted} of ${totalExpected} active statements ported` : "No statement matrix in this scope yet",
+        tone: stmts.length ? (pct >= 95 ? "good" : "warn") : "neutral",
+        sparkSvg: stmts.length ? renderCompletionRingSvg_(pct, pct >= 95 ? TONES.good.hex : TONES.warn.hex) : ""
       })}
       ${kpi({
         label: "Insurance Docs Pending",
@@ -4939,9 +5441,9 @@ function renderMissingDocsTab(wb) {
       ${kpi({
         label: "Accounts Monitored",
         value: String(stmts.length),
-        valueTone: "info",
-        sub: "Cards, Bank/PayLah &amp; IBKR",
-        tone: "info"
+        valueTone: stmts.length ? "info" : "neutral",
+        sub: stmts.length ? "Cards, Bank/PayLah &amp; IBKR" : "Sync statements for this scope",
+        tone: stmts.length ? "info" : "neutral"
       })}
     </div>
 
@@ -4949,25 +5451,11 @@ function renderMissingDocsTab(wb) {
     ${pendingInsDocs.length ? `
     <div class="bg-slate-900 border border-amber-500/40 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
       <div>
-        <h2 class="text-sm font-semibold text-amber-300">1. Action Needed: Pending Insurance &amp; Onboarding Docs (${pendingInsDocs.length})</h2>
-        <p class="text-xs text-slate-400">Follow these exact steps to download and drop into Google Drive.</p>
+        <h2 class="text-sm font-semibold text-amber-300">1. Action Needed: Pending ${selectedScope === "household" ? "Household" : "Insurance &amp; Onboarding"} Docs (${pendingInsDocs.length})</h2>
+        <p class="text-xs text-slate-400">Follow the steps, copy the Drive folder path, and check off items as you upload.</p>
       </div>
       <div class="grid grid-cols-1 gap-3">
-        ${pendingInsDocs.map(d => `
-          <div class="p-3.5 rounded-xl fc-surface-2 border border-slate-800 space-y-1.5 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-bold text-slate-100 text-sm">${escHtml_(d.title)}</div>
-              <div class="flex items-center gap-1.5">
-                ${statusBadge(`${escHtml_(d.category)} • ${escHtml_(d.owner)}`, "neutral")}
-                ${statusBadge(escHtml_(d.priority), "warn")}
-              </div>
-            </div>
-            <div class="text-slate-400"><strong>Why:</strong> ${escHtml_(d.why)} • <strong>Target folder:</strong> <code class="text-slate-300">${escHtml_(d.folder)}</code></div>
-            <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-200">
-              <strong class="text-sky-300">How to download (${escHtml_(d.portal)}):</strong> ${escHtml_(d.steps)}
-            </div>
-          </div>
-        `).join("")}
+        ${pendingInsDocs.map(d => renderDocChecklistCard(d, true)).join("")}
       </div>
     </div>` : ""}
 
@@ -4975,26 +5463,11 @@ function renderMissingDocsTab(wb) {
     ${verifiedInsDocs.length ? `
     <details class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
       <summary class="text-sm font-semibold text-emerald-300 cursor-pointer select-none">
-        ✅ Verified Insurance &amp; Statutory Playbook (${verifiedInsDocs.length} Complete — Click for Annual Refresh Steps)
+        ✅ Verified ${selectedScope === "household" ? "Household" : "Insurance &amp; Statutory"} Playbook (${verifiedInsDocs.length} Complete — Click for Annual Refresh Steps)
       </summary>
       <p class="text-xs text-slate-400 mt-1 mb-3">Saved step-by-step instructions whenever an annual renewal or life event requires a fresh PDF.</p>
       <div class="grid grid-cols-1 gap-3">
-        ${verifiedInsDocs.map(d => `
-          <div class="p-3.5 rounded-xl fc-surface-2 border border-slate-800 space-y-1.5 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-bold text-slate-100">${escHtml_(d.title)}</div>
-              <div class="flex items-center gap-1.5">
-                ${statusBadge(`${escHtml_(d.category)} • ${escHtml_(d.owner)}`, "neutral")}
-                ${d.lastUpdated ? statusBadge(`Verified ${escHtml_(d.lastUpdated)}`, "good") : ""}
-                ${statusBadge(escHtml_(d.priority), "info")}
-              </div>
-            </div>
-            <div class="text-slate-400"><strong>Why:</strong> ${escHtml_(d.why)} • <strong>Folder:</strong> <code class="text-slate-300">${escHtml_(d.folder)}</code></div>
-            <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
-              <strong class="text-sky-300">Refresh steps (${escHtml_(d.portal)}):</strong> ${escHtml_(d.steps)}
-            </div>
-          </div>
-        `).join("")}
+        ${verifiedInsDocs.map(d => renderDocChecklistCard(d, false)).join("")}
       </div>
     </details>` : ""}
 
@@ -5004,12 +5477,15 @@ function renderMissingDocsTab(wb) {
       <div class="bg-slate-900 border border-rose-500/40 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
         <div>
           <h2 class="text-sm font-semibold text-rose-300">2. Monthly Statements Still Needed (${missingStmts})</h2>
-          <p class="text-xs text-slate-400">Drop into <code class="text-slate-300">Finance/${selectedScope === "household" ? "Household" : "Personal"}/Statements/YYYY-MM/</code>. <em>Tip for IBKR: IBKR Portal → Performance &amp; Reports → Statements → Activity → Period: Monthly → Download PDF.</em></p>
+          <p class="text-xs text-slate-400">Drop into <code class="text-slate-300">${escHtml_(scopeFolderBase)}YYYY-MM/</code>. <em>Tip for IBKR: Performance &amp; Reports → Statements → Activity → Monthly → Download PDF.</em></p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
           ${pendingMonths.map(m => `
-            <div class="fc-surface-2 border border-slate-800 rounded-lg p-3">
-              <div class="text-xs font-bold text-amber-300 uppercase tracking-wider mb-2 tabular-nums">${escHtml_(m)} (${missingByMonth[m].length} missing)</div>
+            <div class="fc-surface-2 border border-slate-800 rounded-lg p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-xs font-bold text-amber-300 uppercase tracking-wider tabular-nums">${escHtml_(m)} (${missingByMonth[m].length} missing)</div>
+                <button type="button" data-path="${escHtml_(`${scopeFolderBase}${m}/`)}" onclick="copyDocPath_(this.dataset.path)" class="min-h-[32px] px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300">📁 Copy</button>
+              </div>
               <ul class="space-y-1.5 text-xs">
                 ${missingByMonth[m].map(s => `
                   <li class="flex items-center justify-between gap-2 text-slate-200">
@@ -5027,37 +5503,65 @@ function renderMissingDocsTab(wb) {
         body: `Every active monthly bank, card &amp; IBKR statement is ported for ${allMonths.map(m => escHtml_(m)).join(", ")}!`
       })}
 
-      <details class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto shadow-sm shadow-black/25">
+      <details class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
         <summary class="text-sm font-semibold cursor-pointer select-none tabular-nums">Full Month-by-Month Statement Matrix (${totalPorted}/${totalExpected} Ported — Click to Expand)</summary>
         <p class="text-xs text-slate-400 mt-1 mb-3">Green = PDF ported • Red = missing • Grey N/A = not open yet, closed, or $0 no-statement month.</p>
-        <table class="w-full text-xs">
-          <thead class="text-slate-400 border-b border-slate-800">
-            <tr class="uppercase tracking-wider">
-              <th class="text-left py-2 pr-3">Account / Credit Card</th>
-              <th class="text-left py-2 px-2">Bank</th>
-              <th class="text-left py-2 px-2">Type</th>
-              ${allMonths.map(m => `<th class="text-center py-2 px-2">${escHtml_(m)}</th>`).join("")}
-              <th class="text-right py-2 pl-2">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${stmts.sort((a, b) => b.missingCount - a.missingCount || a.bank.localeCompare(b.bank)).map(s => `
-              <tr class="border-b border-slate-800/70">
-                <td class="py-2 pr-3 font-semibold text-slate-100 whitespace-nowrap">${escHtml_(s.label)} ${s.last4 ? `<span class="text-slate-400 font-normal">(${escHtml_(s.last4)})</span>` : ""}</td>
-                <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${escHtml_(s.bank)}</td>
-                <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escHtml_(s.kind)}</td>
+
+        <!-- Desktop Matrix Table -->
+        <div class="hidden md:block overflow-x-auto">
+          <table class="w-full text-xs">
+            <thead class="text-slate-400 border-b border-slate-800">
+              <tr class="uppercase tracking-wider">
+                <th class="text-left py-2 pr-3">Account / Credit Card</th>
+                <th class="text-left py-2 px-2">Bank</th>
+                <th class="text-left py-2 px-2">Type</th>
+                ${allMonths.map(m => `<th class="text-center py-2 px-2">${escHtml_(m)}</th>`).join("")}
+                <th class="text-right py-2 pl-2">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${stmts.slice().sort((a, b) => b.missingCount - a.missingCount || a.bank.localeCompare(b.bank)).map(s => `
+                <tr class="border-b border-slate-800/70">
+                  <td class="py-2 pr-3 font-semibold text-slate-100 whitespace-nowrap">${escHtml_(s.label)} ${s.last4 ? `<span class="text-slate-400 font-normal">(${escHtml_(s.last4)})</span>` : ""}</td>
+                  <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${escHtml_(s.bank)}</td>
+                  <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escHtml_(s.kind)}</td>
+                  ${allMonths.map(m => {
+                    const ok = s.have.includes(m);
+                    const isNa = s.na.includes(m);
+                    const tone = ok ? "good" : (isNa ? "neutral" : "bad");
+                    const txt = ok ? "✅ Ported" : (isNa ? "➖ N/A" : "❌ Missing");
+                    return `<td class="py-2 px-2 text-center">${statusBadge(txt, tone)}</td>`;
+                  }).join("")}
+                  <td class="py-2 pl-2 text-right whitespace-nowrap tabular-nums">${s.missingCount === 0 ? '<span class="text-emerald-300 font-semibold">Complete</span>' : `<span class="text-rose-300 font-semibold">Missing ${s.missingCount}</span>`}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Mobile Statement Matrix Cards (<768px) -->
+        <div class="md:hidden space-y-2.5">
+          ${stmts.slice().sort((a, b) => b.missingCount - a.missingCount || a.bank.localeCompare(b.bank)).map(s => `
+            <div class="rounded-lg fc-surface-2 border border-slate-800 p-3 space-y-2 text-xs">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-semibold text-slate-100">${escHtml_(s.label)} ${s.last4 ? `<span class="text-slate-400 font-normal">(${escHtml_(s.last4)})</span>` : ""}</div>
+                  <div class="text-xs text-slate-400">${escHtml_(s.bank)} • ${escHtml_(s.kind)}</div>
+                </div>
+                ${s.missingCount === 0 ? statusBadge("Complete", "good") : statusBadge(`Missing ${s.missingCount}`, "bad")}
+              </div>
+              <div class="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/70 tabular-nums">
                 ${allMonths.map(m => {
                   const ok = s.have.includes(m);
                   const isNa = s.na.includes(m);
                   const tone = ok ? "good" : (isNa ? "neutral" : "bad");
-                  const txt = ok ? "✅ Ported" : (isNa ? "➖ N/A" : "❌ Missing");
-                  return `<td class="py-2 px-2 text-center">${statusBadge(txt, tone)}</td>`;
+                  const icon = ok ? "✅" : (isNa ? "➖" : "❌");
+                  return statusBadge(`${icon} ${escHtml_(m)}`, tone);
                 }).join("")}
-                <td class="py-2 pl-2 text-right whitespace-nowrap tabular-nums">${s.missingCount === 0 ? '<span class="text-emerald-300 font-semibold">Complete</span>' : `<span class="text-rose-300 font-semibold">Missing ${s.missingCount}</span>`}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
+              </div>
+            </div>
+          `).join("")}
+        </div>
       </details>
     ` : ""}
 
