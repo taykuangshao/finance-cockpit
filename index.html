@@ -581,17 +581,18 @@ function renderExpensesTab(wb) {
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
       <div class="flex flex-wrap justify-between items-baseline gap-1 mb-3">
         <h2 class="text-sm font-semibold">${title}</h2>
-        <span class="text-xs text-slate-400">${subtitle}</span>
+        <span class="text-xs text-slate-400">${subtitle} • Click a category to inspect</span>
       </div>
       <!-- Mobile Stacked Cards (<640px) -->
       <div class="sm:hidden space-y-2.5">
         ${rows.map(c => {
           const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
+          const catAttr = escHtml_(c.category);
           return `
-            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+            <div onclick="drillCategory_(this.dataset.cat)" data-cat="${catAttr}" class="cursor-pointer bg-slate-950/70 hover:bg-slate-900 border border-slate-800 hover:border-sky-500/40 rounded-lg p-2.5 space-y-1.5 transition">
               <div class="flex items-start justify-between gap-2">
                 <div>
-                  <div class="text-xs font-semibold text-slate-100">${c.category}</div>
+                  <div class="text-xs font-semibold text-slate-100">${catAttr} <span class="text-sky-400 text-[10px]">→</span></div>
                   <div class="text-[11px] text-slate-400">${c.costType} • Target ${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</div>
                 </div>
                 <div class="text-right shrink-0">
@@ -621,10 +622,11 @@ function renderExpensesTab(wb) {
           <tbody>
             ${rows.map(c => {
               const pct = c.tgt > 0 ? Math.min(100, (c.amt / c.tgt) * 100) : 0;
+              const catAttr = escHtml_(c.category);
               return `
-                <tr class="border-b border-slate-800/60">
+                <tr onclick="drillCategory_(this.dataset.cat)" data-cat="${catAttr}" title="Click to view transactions sorted by largest" class="cursor-pointer border-b border-slate-800/60 hover:bg-slate-800/50 transition">
                   <td class="py-2 pr-2 text-slate-300 font-medium">${c.costType}</td>
-                  <td class="py-2 pr-2 font-medium">${c.category}</td>
+                  <td class="py-2 pr-2 font-medium text-slate-100">${catAttr} <span class="text-sky-400/70 text-[10px]">→</span></td>
                   <td class="py-2 px-2 text-right font-semibold tabular-nums">${fmt(c.amt)}</td>
                   <td class="py-2 px-2 text-right text-slate-400 tabular-nums">${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</td>
                   <td class="py-2 px-3">
@@ -667,10 +669,10 @@ function renderExpensesTab(wb) {
     ${topWatch ? `
     <div class="bg-rose-500/10 border border-rose-500/30 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
       <div>
-        <span class="font-bold text-rose-300">Watch First: ${topWatch.category}</span>
+        <span class="font-bold text-rose-300">Watch First: ${escHtml_(topWatch.category)}</span>
         <span class="text-slate-300 ml-1">is ${fmt0(topWatch.overAmt)} above target (${fmt0(topWatch.amt / monthsCount)}/mo vs ${fmt0(topWatch.target)}/mo target).</span>
       </div>
-      <span class="text-rose-300 font-semibold whitespace-nowrap">Recurring Variable Lever</span>
+      <button onclick="drillCategory_(this.dataset.cat)" data-cat="${escHtml_(topWatch.category)}" class="px-2.5 py-1 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold whitespace-nowrap">Inspect Largest →</button>
     </div>` : `
     <div class="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3.5 text-xs text-emerald-300 font-medium">
       ✅ All active Variable &amp; Subscription categories are pacing within target for ${activePeriod === "ALL" ? `${monthsCount} active months` : activePeriod}.
@@ -785,28 +787,30 @@ function renderExpensesTab(wb) {
     ${oneOffRows.length ? renderCatSection("One-Off &amp; Annual Sinking Funds", "Tracked against full-year funds (separate from monthly burn)", oneOffRows) : ""}
 
     ${(() => {
-      const isUnk = t => t.subHabit === "General Spend" || t.subHabit === "Large Uncategorized";
+      const isUnk = t => t.subHabit === "General Spend" || t.subHabit === "Large Uncategorized" || t.subHabit === "High-Spend Review";
       const unkList = txAll.filter(isUnk);
       const unkSum = unkList.reduce((s, t) => s + Number(t.amount || 0), 0);
-      const mobileSet = new Set(txAll.slice(0, 60));
-      unkList.forEach(t => mobileSet.add(t));
-      const mobileTxns = Array.from(mobileSet);
+      const catOptions = Array.from(new Set(txAll.map(t => String(t.category || "")).filter(Boolean))).sort();
       const unkBadge = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 whitespace-nowrap">Needs Review</span>`;
       return `
       ${unkList.length ? `
       <div class="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div>
-          <span class="font-bold text-amber-300">🔍 ${unkList.length} Uncategorized Transaction${unkList.length > 1 ? "s" : ""} (${fmt0(unkSum)})</span>
-          <span class="text-slate-300 ml-1">fell into fallback buckets (General Spend / Large Uncategorized) — review to catch any new subscription or recurring bill.</span>
+          <span class="font-bold text-amber-300">🔍 ${unkList.length} Transaction${unkList.length > 1 ? "s" : ""} Need Review (${fmt0(unkSum)})</span>
+          <span class="text-slate-300 ml-1">Uncategorized or ≥S$100 marketplace/PayNow spend — check for reno, travel, reimbursed, or new subscriptions.</span>
         </div>
         <button onclick="showUnknownTxns_()" class="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold whitespace-nowrap">Review in Transactions →</button>
       </div>` : ""}
 
       <div id="txSection" class="bg-slate-900 border border-slate-800 rounded-xl p-4">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h2 class="text-sm font-semibold">Transactions (${txAll.length})</h2>
+          <h2 id="txCountHdr" class="text-sm font-semibold">Transactions (${txAll.length})</h2>
           <div class="flex flex-wrap gap-2 w-full sm:w-auto">
-            <input id="txSearch" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 flex-1 sm:w-64" />
+            <input id="txSearch" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 flex-1 sm:w-52" />
+            <select id="txCatSel" onchange="filterTxTable()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 max-w-[180px]">
+              <option value="ALL">All Categories</option>
+              ${catOptions.map(cat => `<option value="${escHtml_(cat)}">${escHtml_(cat)}</option>`).join("")}
+            </select>
             <select id="txTypeSel" onchange="filterTxTable()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
               <option value="ALL">All Types</option>
               <option value="Fixed">Fixed</option>
@@ -815,14 +819,19 @@ function renderExpensesTab(wb) {
               <option value="One-Off">One-Off</option>
               <option value="UNKNOWN">Needs Review (${unkList.length})</option>
             </select>
+            <select id="txSortSel" onchange="filterTxTable()" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200">
+              <option value="DEFAULT">Sort: Latest</option>
+              <option value="AMOUNT_DESC">Sort: Largest</option>
+            </select>
           </div>
         </div>
         <!-- Mobile Stacked Transaction Cards (<640px) -->
-        <div id="txCardsMobile" class="sm:hidden space-y-2">
-          ${mobileTxns.map(t => {
+        <div id="txCardsMobile" class="sm:hidden space-y-2 max-h-[32rem] overflow-y-auto">
+          ${txAll.map((t, i) => {
             const u = isUnk(t);
+            const hideInit = i >= 60 ? ' style="display:none"' : "";
             return `
-            <div class="tx-item bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 flex items-start justify-between gap-2" data-type="${t.costType}" data-unknown="${u ? "1" : "0"}">
+            <div class="tx-item tx-card bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 flex items-start justify-between gap-2" data-idx="${i}" data-amount="${Number(t.amount || 0)}" data-type="${t.costType}" data-cat="${escHtml_(t.category)}" data-unknown="${u ? "1" : "0"}"${hideInit}>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
                   <span class="text-xs font-medium text-slate-100 truncate">${escHtml_(t.desc)}</span>
@@ -833,7 +842,6 @@ function renderExpensesTab(wb) {
               <div class="text-xs font-bold tabular-nums text-slate-100 shrink-0">${fmt(t.amount)}</div>
             </div>`;
           }).join("")}
-          ${txAll.length > 60 ? `<div class="text-[11px] text-slate-500 text-center pt-1">Showing latest 60 + all Needs Review items on mobile — use search to filter.</div>` : ""}
         </div>
         <!-- Desktop Table (>=640px) -->
         <div class="hidden sm:block overflow-x-auto max-h-96 overflow-y-auto">
@@ -849,10 +857,10 @@ function renderExpensesTab(wb) {
               </tr>
             </thead>
             <tbody id="txBody">
-              ${txAll.map(t => {
+              ${txAll.map((t, i) => {
                 const u = isUnk(t);
                 return `
-                <tr class="tx-item border-b border-slate-800/60" data-type="${t.costType}" data-unknown="${u ? "1" : "0"}">
+                <tr class="tx-item tx-row border-b border-slate-800/60" data-idx="${i}" data-amount="${Number(t.amount || 0)}" data-type="${t.costType}" data-cat="${escHtml_(t.category)}" data-unknown="${u ? "1" : "0"}">
                   <td class="py-1.5 pr-2 text-slate-400 tabular-nums">${escHtml_(t.month)}</td>
                   <td class="py-1.5 pr-2 whitespace-nowrap">${escHtml_(t.date)}</td>
                   <td class="py-1.5 pr-2 whitespace-nowrap font-medium">${escHtml_(t.source)}</td>
@@ -870,22 +878,71 @@ function renderExpensesTab(wb) {
 
 function showUnknownTxns_() {
   const sel = document.getElementById("txTypeSel");
+  const catSel = document.getElementById("txCatSel");
+  const sortSel = document.getElementById("txSortSel");
   const search = document.getElementById("txSearch");
   if (search) search.value = "";
+  if (catSel) catSel.value = "ALL";
   if (sel) sel.value = "UNKNOWN";
+  if (sortSel) sortSel.value = "AMOUNT_DESC";
+  filterTxTable();
+  const sec = document.getElementById("txSection");
+  if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function drillCategory_(cat) {
+  const sel = document.getElementById("txTypeSel");
+  const catSel = document.getElementById("txCatSel");
+  const sortSel = document.getElementById("txSortSel");
+  const search = document.getElementById("txSearch");
+  if (search) search.value = "";
+  if (sel) sel.value = "ALL";
+  if (catSel) catSel.value = cat || "ALL";
+  if (sortSel) sortSel.value = "AMOUNT_DESC";
   filterTxTable();
   const sec = document.getElementById("txSection");
   if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function filterTxTable() {
-  const q = (document.getElementById("txSearch").value || "").toLowerCase();
-  const tp = document.getElementById("txTypeSel").value;
-  document.querySelectorAll(".tx-item").forEach(el => {
-    const matchType = tp === "ALL" || (tp === "UNKNOWN" ? el.getAttribute("data-unknown") === "1" : el.getAttribute("data-type") === tp);
-    const matchQ = !q || el.textContent.toLowerCase().includes(q);
-    el.style.display = (matchType && matchQ) ? "" : "none";
-  });
+  const q = (document.getElementById("txSearch")?.value || "").toLowerCase();
+  const tp = document.getElementById("txTypeSel")?.value || "ALL";
+  const cat = document.getElementById("txCatSel")?.value || "ALL";
+  const sortBy = document.getElementById("txSortSel")?.value || "DEFAULT";
+  const isFiltered = Boolean(q || tp !== "ALL" || cat !== "ALL" || sortBy !== "DEFAULT");
+
+  const sortContainer = (containerId, selector, mobileCap) => {
+    const box = document.getElementById(containerId);
+    if (!box) return { shown: 0, total: 0 };
+    const items = Array.from(box.querySelectorAll(selector));
+    items.sort((a, b) => sortBy === "AMOUNT_DESC"
+      ? (Number(b.dataset.amount || 0) - Number(a.dataset.amount || 0))
+      : (Number(a.dataset.idx || 0) - Number(b.dataset.idx || 0))
+    );
+    let shown = 0;
+    const frag = document.createDocumentFragment();
+    items.forEach(el => {
+      const matchType = tp === "ALL" || (tp === "UNKNOWN" ? el.getAttribute("data-unknown") === "1" : el.getAttribute("data-type") === tp);
+      const matchCat = cat === "ALL" || el.getAttribute("data-cat") === cat;
+      const matchQ = !q || el.textContent.toLowerCase().includes(q);
+      const match = matchType && matchCat && matchQ;
+      const show = match && (!mobileCap || isFiltered || shown < mobileCap);
+      if (match) shown++;
+      el.style.display = show ? "" : "none";
+      frag.appendChild(el);
+    });
+    box.appendChild(frag);
+    return { shown, total: items.length };
+  };
+
+  sortContainer("txCardsMobile", ".tx-card", 60);
+  const desk = sortContainer("txBody", ".tx-row", 0);
+  const hdr = document.getElementById("txCountHdr");
+  if (hdr) {
+    hdr.textContent = isFiltered
+      ? `Transactions (${desk.shown} of ${desk.total})`
+      : `Transactions (${desk.total})`;
+  }
 }
 
 /* (Pocket Guide merged into unified renderCardsTab below) */
