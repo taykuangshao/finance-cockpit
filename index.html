@@ -773,12 +773,14 @@ function filterInsDocsForScope_(wb, scope = selectedScope) {
 }
 
 /* Navigation & Control State Setters */
+let activeSelectedTrip = "";
 function setScope_(scope) {
   selectedScope = scope;
   activePeriod = "ALL";
   activePool = "ALL";
   nwLiqFilter = "ALL";
   recurringChannelFilter = "ALL";
+  activeSelectedTrip = "";
   activeInsOwner = "AUTO";
   insPortableOnly = false;
   renderApp();
@@ -792,6 +794,18 @@ function setTapMode_(m) { activeTapMode = m; renderApp(); }
 function setCardFilter_(f) { cardPortfolioFilter = f; renderApp(); }
 function setNwLiqFilter_(f) { nwLiqFilter = f; renderApp(); }
 function setRecFilter_(f) { recurringChannelFilter = f; renderApp(); }
+function toggleTripBreakdown_(tripName) {
+  const next = String(tripName || "");
+  const opening = next && activeSelectedTrip !== next;
+  activeSelectedTrip = opening ? next : "";
+  const y = window.scrollY;
+  renderApp();
+  window.scrollTo(0, y);
+  if (opening) {
+    const panel = document.getElementById("tripBreakdownPanel");
+    if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
 
 /* 3. Render Navigation & Views */
 function renderHeaderControls(wb) {
@@ -2264,6 +2278,7 @@ function renderExpensesTab(wb) {
       </div>`;
     })()}
     ${oneOffRows.length ? renderCatSection("One-Off &amp; Annual Sinking Funds", "Tracked against full-year funds (separate from monthly burn)", oneOffRows) : ""}
+    ${renderTravelTripsSection_(txClean)}
 
     ${(() => {
       const isUnk = t => t.subHabit === "General Spend" || t.subHabit === "Large Uncategorized" || t.subHabit === "High-Spend Review";
@@ -2284,7 +2299,7 @@ function renderExpensesTab(wb) {
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3">
           <h2 id="txCountHdr" class="text-sm font-semibold text-slate-100 shrink-0">Transactions (${txAll.length})</h2>
           <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
-            <input id="txSearch" aria-label="Search transactions" oninput="filterTxTable()" type="text" placeholder="Search merchant, PayNow, card…" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 w-full sm:w-56" />
+            <input id="txSearch" aria-label="Search transactions" oninput="filterTxTable()" type="text" placeholder="Search merchant, trip, card…" class="min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 w-full sm:w-56" />
             <div class="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
               <select id="txCatSel" aria-label="Filter transactions by category" onchange="filterTxTable()" class="col-span-2 sm:col-span-1 min-w-0 min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 w-full sm:w-auto sm:max-w-[180px]">
                 <option value="ALL">All Categories</option>
@@ -2361,6 +2376,206 @@ function renderExpensesTab(wb) {
     })()}`;
 }
 
+const TRIP_SPLIT_STYLE_ = {
+  "Flights & Lodging":          { icon: "✈️", color: "#38bdf8" },
+  "Dining & Drinks":            { icon: "🍽️", color: "#f59e0b" },
+  "Transport & Rides":          { icon: "🚕", color: "#8b5cf6" },
+  "Personal Care & Health":     { icon: "🧴", color: "#2dd4bf" },
+  "Shopping & Retail":          { icon: "🛍️", color: "#ec4899" },
+  "Entertainment & Activities": { icon: "🎟️", color: "#a855f7" },
+  "Groceries":                  { icon: "🛒", color: "#10b981" },
+  "Gear & Insurance":           { icon: "🎒", color: "#94a3b8" }
+};
+
+function tripSplitMeta_(label) {
+  return TRIP_SPLIT_STYLE_[label] || { icon: "🧳", color: "#60a5fa" };
+}
+
+function resolveTripTxnIso_(monthStr, dateStr) {
+  const s = String(dateStr || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{1,2})\s+([A-Za-z]{3})\b/);
+  const ym = String(monthStr || "").trim();
+  if (!m || !/^\d{4}-\d{2}$/.test(ym)) return ym ? `${ym}-01` : "";
+  const months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const tMon = months[m[2].toLowerCase()];
+  if (!tMon) return `${ym}-01`;
+  const sYear = Number(ym.slice(0, 4));
+  const sMon = Number(ym.slice(5, 7));
+  let yr = sYear;
+  if (tMon > sMon + 2) yr = sYear - 1;
+  else if (sMon === 12 && tMon === 1) yr = sYear + 1;
+  return `${yr}-${String(tMon).padStart(2, "0")}-${String(Number(m[1])).padStart(2, "0")}`;
+}
+
+function formatShortIsoDay_(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return "";
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const day = Number(iso.slice(8, 10));
+  const mon = names[Number(iso.slice(5, 7)) - 1] || "";
+  return `${day} ${mon}`;
+}
+
+function extractTravelTrips_(txClean) {
+  const travelTx = (txClean || []).filter(t => t.category === "Travel & Holidays" && Number(t.amount || 0) > 0);
+  if (!travelTx.length) return { totalTravel: 0, trips: [] };
+  const byTrip = {};
+  let totalTravel = 0;
+
+  travelTx.forEach(t => {
+    const amt = Number(t.amount || 0);
+    totalTravel += amt;
+    const rawSub = String(t.subHabit || "").trim();
+    let tripName = "General Travel";
+    let splitLabel = rawSub || "Flights & Lodging";
+    if (rawSub.includes("•")) {
+      const parts = rawSub.split("•");
+      tripName = parts[0].trim() || "General Travel";
+      splitLabel = parts.slice(1).join("•").trim() || "Flights & Lodging";
+    }
+    if (!byTrip[tripName]) {
+      byTrip[tripName] = {
+        name: tripName,
+        total: 0,
+        count: 0,
+        minIso: "",
+        maxIso: "",
+        splitsMap: {},
+        txns: []
+      };
+    }
+    const tr = byTrip[tripName];
+    tr.total += amt;
+    tr.count += 1;
+    const iso = resolveTripTxnIso_(t.month, t.date);
+    if (iso) {
+      if (!tr.minIso || iso < tr.minIso) tr.minIso = iso;
+      if (!tr.maxIso || iso > tr.maxIso) tr.maxIso = iso;
+    }
+    if (!tr.splitsMap[splitLabel]) {
+      tr.splitsMap[splitLabel] = { label: splitLabel, total: 0, count: 0 };
+    }
+    tr.splitsMap[splitLabel].total += amt;
+    tr.splitsMap[splitLabel].count += 1;
+    tr.txns.push({ ...t, splitLabel, iso });
+  });
+
+  const trips = Object.values(byTrip)
+    .map(tr => {
+      const splits = Object.values(tr.splitsMap)
+        .map(s => ({
+          ...s,
+          pct: tr.total > 0 ? (s.total / tr.total) * 100 : 0,
+          meta: tripSplitMeta_(s.label)
+        }))
+        .sort((a, b) => b.total - a.total);
+      const txns = tr.txns.slice().sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
+      const d1 = formatShortIsoDay_(tr.minIso);
+      const d2 = formatShortIsoDay_(tr.maxIso);
+      const dateSpan = d1 && d2 ? (d1 === d2 ? d1 : `${d1} – ${d2}`) : "";
+      return {
+        name: tr.name,
+        total: tr.total,
+        count: tr.count,
+        pctOfTravel: totalTravel > 0 ? (tr.total / totalTravel) * 100 : 0,
+        sortIso: tr.maxIso || "0000-00-00",
+        dateSpan,
+        splits,
+        txns
+      };
+    })
+    .sort((a, b) => b.sortIso.localeCompare(a.sortIso) || (b.total - a.total));
+
+  return { totalTravel, trips };
+}
+
+function renderTravelTripsSection_(txClean) {
+  const { totalTravel, trips } = extractTravelTrips_(txClean);
+  if (!trips.length) return "";
+  const selectedTrip = trips.find(t => t.name === activeSelectedTrip) || null;
+  const gridCls = trips.length === 1
+    ? "grid-cols-1"
+    : (trips.length === 2 ? "grid-cols-1 sm:grid-cols-2" : (trips.length === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"));
+
+  return `
+    <div id="tripExplorerSection" class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
+      <div class="flex flex-wrap items-baseline justify-between gap-1.5">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-100">✈️ Travel Spend by Trip (${trips.length})</h2>
+          <div class="text-xs text-slate-400 mt-0.5 tabular-nums">All-in flights, lodging &amp; overseas ground spend (${fmt(totalTravel)}) • Click a trip to inspect its spend split</div>
+        </div>
+        ${selectedTrip ? `<button type="button" onclick="toggleTripBreakdown_('')" class="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition">Collapse split ✕</button>` : ""}
+      </div>
+
+      <div class="grid ${gridCls} gap-2.5">
+        ${trips.map(tr => {
+          const isSel = selectedTrip && selectedTrip.name === tr.name;
+          const topSplit = tr.splits[0] || null;
+          const segments = tr.splits.map(s => ({ pct: Number(s.pct.toFixed(1)), color: s.meta.color }));
+          return `
+            <button type="button" onclick="toggleTripBreakdown_(this.dataset.trip)" data-trip="${escHtml_(tr.name)}" aria-expanded="${isSel ? "true" : "false"}" class="text-left fc-surface-2 hover:bg-slate-800/80 border ${isSel ? "border-sky-500 ring-1 ring-sky-500/40 bg-slate-800/70" : "border-slate-800 hover:border-sky-500/40"} rounded-lg p-3 space-y-2 transition">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-slate-100 break-words">${escHtml_(tr.name)}</div>
+                  <div class="text-xs text-slate-400 tabular-nums mt-0.5">${tr.dateSpan ? `${escHtml_(tr.dateSpan)} • ` : ""}${tr.count} txn${tr.count > 1 ? "s" : ""}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="text-xs font-bold tabular-nums text-slate-100">${fmt(tr.total)}</div>
+                  <div class="text-[11px] font-medium text-sky-400 tabular-nums">${isSel ? "Hide split ▴" : "View split ▾"}</div>
+                </div>
+              </div>
+              ${progressBar({ height: "h-1.5", segments })}
+              ${topSplit ? `<div class="text-[11px] text-slate-400 truncate tabular-nums">${topSplit.meta.icon} ${escHtml_(topSplit.label)}: <span class="text-slate-200 font-medium">${Math.round(topSplit.pct)}%</span> (${fmt0(topSplit.total)})</div>` : ""}
+            </button>`;
+        }).join("")}
+      </div>
+
+      ${selectedTrip ? `
+      <div id="tripBreakdownPanel" class="fc-surface-2 border border-sky-500/40 rounded-xl p-3.5 sm:p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+          <div>
+            <div class="text-xs sm:text-sm font-semibold text-slate-100">${escHtml_(selectedTrip.name)} — Spend Split</div>
+            <div class="text-xs text-slate-400 tabular-nums mt-0.5">${fmt(selectedTrip.total)} across ${selectedTrip.count} transaction${selectedTrip.count > 1 ? "s" : ""}${selectedTrip.dateSpan ? ` • ${escHtml_(selectedTrip.dateSpan)}` : ""} (${Math.round(selectedTrip.pctOfTravel)}% of period travel)</div>
+          </div>
+          <button type="button" onclick="drillTrip_(this.dataset.trip)" data-trip="${escHtml_(selectedTrip.name)}" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-xs font-semibold text-white whitespace-nowrap transition">Filter in Transactions ↓</button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-5 space-y-2.5">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Category Split (${selectedTrip.splits.length})</div>
+            ${selectedTrip.splits.map(s => `
+              <div class="space-y-1">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="font-medium text-slate-100 truncate"><span class="mr-1">${s.meta.icon}</span>${escHtml_(s.label)} <span class="text-slate-400 font-normal">(${s.count}×)</span></span>
+                  <span class="tabular-nums shrink-0"><strong class="text-slate-100">${fmt(s.total)}</strong> <span class="text-slate-400">• ${Math.round(s.pct)}%</span></span>
+                </div>
+                <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div class="h-full rounded-full" style="width:${Math.max(2, Math.min(100, s.pct)).toFixed(1)}%;background:${s.meta.color}"></div>
+                </div>
+              </div>`).join("")}
+          </div>
+
+          <div class="lg:col-span-7 space-y-2">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Trip Line Items (Largest First)</div>
+            <div class="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+              ${selectedTrip.txns.map(t => {
+                const sm = tripSplitMeta_(t.splitLabel);
+                return `
+                <div class="bg-slate-900/80 border border-slate-800/90 rounded-lg px-3 py-2 flex items-start justify-between gap-2 text-xs">
+                  <div class="min-w-0">
+                    <div class="font-medium text-slate-100 break-words">${escHtml_(t.desc)}</div>
+                    <div class="text-[11px] text-slate-400 tabular-nums mt-0.5">${escHtml_(t.date)} • ${escHtml_(t.source)} • <span>${sm.icon} ${escHtml_(t.splitLabel)}</span></div>
+                  </div>
+                  <div class="font-semibold tabular-nums text-slate-100 shrink-0">${fmt(t.amount)}</div>
+                </div>`;
+              }).join("")}
+            </div>
+          </div>
+        </div>
+      </div>` : ""}
+    </div>`;
+}
+
 function showUnknownTxns_() {
   const sel = document.getElementById("txTypeSel");
   const catSel = document.getElementById("txCatSel");
@@ -2383,6 +2598,27 @@ function drillCategory_(cat) {
   if (search) search.value = "";
   if (sel) sel.value = "ALL";
   if (catSel) catSel.value = cat || "ALL";
+  if (sortSel) sortSel.value = "AMOUNT_DESC";
+  filterTxTable();
+  if (cat === "Travel & Holidays") {
+    const tripSec = document.getElementById("tripExplorerSection");
+    if (tripSec) {
+      tripSec.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+  }
+  const sec = document.getElementById("txSection");
+  if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function drillTrip_(tripName) {
+  const sel = document.getElementById("txTypeSel");
+  const catSel = document.getElementById("txCatSel");
+  const sortSel = document.getElementById("txSortSel");
+  const search = document.getElementById("txSearch");
+  if (sel) sel.value = "ALL";
+  if (catSel) catSel.value = "Travel & Holidays";
+  if (search) search.value = String(tripName || "");
   if (sortSel) sortSel.value = "AMOUNT_DESC";
   filterTxTable();
   const sec = document.getElementById("txSection");
@@ -3157,7 +3393,12 @@ function shortTapChipLabel_(label) {
 function classifyTapSubCapKey_(t, subCapKeys) {
   const cat = String((t && t.category) || "").toLowerCase();
   const desc = String((t && t.desc) || "").toLowerCase();
+  const sub = String((t && t.subHabit) || "");
+  const tripSplit = sub.includes("•") ? sub.split("•").slice(1).join("•").trim().toLowerCase() : "";
   if (subCapKeys.includes("dining") && subCapKeys.includes("travel")) {
+    if (tripSplit) {
+      return /flight|lodging|hotel|air/.test(tripSplit) ? "travel" : "dining";
+    }
     if (cat.includes("travel") || /\b(air|airline|flyscoot|scoot|singapore air|hotel|agoda|klook|booking|airbnb|expedia|trip\.com)\b/i.test(desc)) {
       return "travel";
     }
