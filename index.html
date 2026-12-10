@@ -101,6 +101,7 @@ let activeTapMode = "solo";     // "solo" | "joint"
 let cardPortfolioFilter = "ALL";// "ALL" | "ACTION" | "CORE" | "BENCH"
 let activePeriod = "ALL";       // "ALL" | "YYYY" | "YYYY-MM"
 let activePool = "ALL";         // "ALL" | "Joint" | owner pool
+let recurringChannelFilter = "ALL"; // "ALL" | "CC" | "NONCC"
 let activeInsOwner = "AUTO";    // "AUTO" | "ALL" (Couple) | individual owner
 let insPortableOnly = false;    // false = Active Today (Personal + Work), true = Portable Only
 
@@ -343,6 +344,146 @@ function renderHeaderControls(wb) {
   }
 }
 
+/* Shared Auto-Detector: Recurring Bills & Subscriptions (across all synced months) */
+function escHtml_(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function normalizeRecurringKey_(t) {
+  const cat = String(t.category || "");
+  const raw = String(t.desc || "").trim();
+  const up = raw.toUpperCase();
+  if (cat === "Public Transit (MRT/Bus)" || /SIMPLYGO|BUS\/MRT|EZ-LINK/.test(up)) {
+    return { key: "__TRANSIT__", label: "SimplyGo / Public Transit (MRT & Bus)" };
+  }
+  let cleaned = up
+    .replace(/\b(SINGAPORE|SGP|SG)\b/g, " ")
+    .replace(/\b\d{1,2}[/-]\d{1,2}([/-]\d{2,4})?\b/g, " ")
+    .replace(/\b[A-Z0-9]*\d{4,}[A-Z0-9]*\b/g, " ")
+    .replace(/[^A-Z0-9\s.&/*+-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length < 3) cleaned = up.replace(/\s+/g, " ").trim();
+  const key = cleaned.slice(0, 32);
+  const label = raw.replace(/\s+/g, " ").trim() || key;
+  return { key, label };
+}
+
+function extractRecurringBills_(wb, poolFilter = "ALL") {
+  const syncedMonths = activeMonths(wb);
+  const totalSyncedMonths = Math.max(1, syncedMonths.length);
+  const txList = (wb.transactions || []).filter(t =>
+    t.costType !== "Excluded" &&
+    Number(t.amount || 0) > 0 &&
+    !isAnnualFeePosting_(t) &&
+    (poolFilter === "ALL" || t.pool === poolFilter)
+  );
+
+  const groups = {};
+  txList.forEach(t => {
+    const { key, label } = normalizeRecurringKey_(t);
+    if (!key) return;
+    if (!groups[key]) {
+      groups[key] = {
+        key,
+        merchant: label,
+        category: t.category || "Uncategorized",
+        costType: t.costType || "Variable",
+        txns: [],
+        months: new Set(),
+        sourcesByRecency: []
+      };
+    }
+    const g = groups[key];
+    g.txns.push(t);
+    if (t.month) g.months.add(String(t.month));
+    // Prefer Fixed costType if any txn in the group is Fixed
+    if (t.costType === "Fixed") {
+      g.costType = "Fixed";
+      g.category = t.category || g.category;
+    }
+  });
+
+  const bills = [];
+  Object.values(groups).forEach(g => {
+    const monthsCount = g.months.size;
+    const txCount = g.txns.length;
+    const isFixed = g.costType === "Fixed";
+
+    if (!isFixed) {
+      // Catch recurring Variable memberships/subscriptions (e.g. gym, SaaS) without catching everyday dining/coffee
+      if (g.costType !== "Variable" || monthsCount < 2) return;
+      if (txCount > monthsCount * 2) return;
+      const amts = g.txns.map(x => Number(x.amount || 0)).filter(a => a > 0);
+      const minA = Math.min(...amts), maxA = Math.max(...amts);
+      if (minA <= 0 || maxA > minA * 1.25) return;
+    }
+
+    // Sort txns oldest -> newest to identify active payment source & any card switches
+    const sorted = [...g.txns].sort((a, b) =>
+      String(a.date || a.month || "").localeCompare(String(b.date || b.month || ""))
+    );
+    const latest = sorted[sorted.length - 1];
+    const activeSource = String(latest.source || "Unknown").trim();
+    const activeChannel = String(latest.channel || "").trim();
+    const isCard = activeChannel === "Credit Card";
+    const priorSources = Array.from(new Set(
+      sorted.map(x => String(x.source || "").trim()).filter(s => s && s !== activeSource)
+    ));
+
+    const totalAmount = sorted.reduce((s, x) => s + Number(x.amount || 0), 0);
+    const avgPerActiveMonth = totalAmount / Math.max(1, monthsCount);
+    const lastAmount = Number(latest.amount || 0);
+
+    let cadenceType = "single";
+    let cadenceLabel = totalSyncedMonths <= 1 ? "Fixed" : "1× Fixed";
+    let monthlyEquiv = avgPerActiveMonth;
+
+    if (monthsCount >= 2) {
+      cadenceType = "monthly";
+      cadenceLabel = `Monthly (${monthsCount}/${totalSyncedMonths}m)`;
+      monthlyEquiv = avgPerActiveMonth;
+    } else if (totalSyncedMonths >= 2 && (g.category === "Insurance" || g.category === "Income Tax" || lastAmount >= 250)) {
+      cadenceType = "annual";
+      cadenceLabel = "Annual / 1×";
+      monthlyEquiv = lastAmount / 12;
+    }
+
+    const displayMerchant = g.key === "__TRANSIT__"
+      ? "SimplyGo / Public Transit (MRT & Bus)"
+      : String(latest.desc || g.merchant).replace(/\s+/g, " ").trim();
+
+    bills.push({
+      key: g.key,
+      merchant: displayMerchant,
+      category: g.category,
+      costType: g.costType,
+      activeSource,
+      activeChannel,
+      isCard,
+      priorSources,
+      monthsCount,
+      totalSyncedMonths,
+      txCount,
+      lastMonth: String(latest.month || ""),
+      lastDate: String(latest.date || ""),
+      lastAmount,
+      totalAmount,
+      avgPerActiveMonth,
+      monthlyEquiv,
+      cadenceType,
+      cadenceLabel
+    });
+  });
+
+  bills.sort((a, b) => b.monthlyEquiv - a.monthlyEquiv || b.lastAmount - a.lastAmount);
+  return { bills, totalSyncedMonths };
+}
+
 /* TAB 2: Clean Personal / Household Expenses View */
 function renderExpensesTab(wb) {
   const allActive = activeMonths(wb);
@@ -511,6 +652,80 @@ function renderExpensesTab(wb) {
     </div>
 
     ${renderCatSection("Recurring Spend (Fixed &amp; Variable)", `All 8 Variable targets sum to ${fmt0(varBudgetMonthly)}/mo`, recurringRows)}
+    ${(() => {
+      const { bills: recBillsAll, totalSyncedMonths: recSyncedMonths } = extractRecurringBills_(wb, activePool);
+      if (!recBillsAll.length) return "";
+      const ccCount = recBillsAll.filter(b => b.isCard).length;
+      const nonCcCount = recBillsAll.length - ccCount;
+      const recFiltered = recBillsAll.filter(b =>
+        recurringChannelFilter === "ALL" || (recurringChannelFilter === "CC" ? b.isCard : !b.isCard)
+      );
+      const ccMonthlyEst = recBillsAll.filter(b => b.isCard).reduce((s, b) => s + b.monthlyEquiv, 0);
+      const renderSrcPill = b => b.isCard
+        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/10 text-sky-300 border border-sky-500/20 whitespace-nowrap">💳 ${escHtml_(b.activeSource)}</span>`
+        : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800/90 text-slate-300 border border-slate-700/70 whitespace-nowrap">🏦 ${escHtml_(b.activeSource)}</span>`;
+      const renderAmtCell = b => b.cadenceType === "monthly"
+        ? `<div class="font-semibold tabular-nums text-slate-100">${fmt(b.avgPerActiveMonth)}<span class="text-[10px] font-normal text-slate-400">/mo</span></div>`
+        : `<div class="font-semibold tabular-nums text-slate-100">${fmt(b.lastAmount)}</div><div class="text-[10px] text-slate-400 tabular-nums">${b.cadenceType === "annual" ? `≈${fmt0(b.monthlyEquiv)}/mo • ` : ""}${escHtml_(b.lastMonth)}</div>`;
+      return `
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold">Recurring Bills &amp; Subscriptions (${recBillsAll.length})</h2>
+            <div class="text-[11px] text-slate-400 mt-0.5">Auto-detected across ${recSyncedMonths} synced month${recSyncedMonths > 1 ? "s" : ""} • ~${fmt0(ccMonthlyEst)}/mo on cards • <button onclick="activeTab='cards';activeCardView='lab';renderApp()" class="text-sky-400 hover:underline">View by card in Card Lab →</button></div>
+          </div>
+          <div class="inline-flex bg-slate-950 border border-slate-800 rounded-lg p-0.5 gap-0.5 text-[11px]">
+            ${[["ALL", `All (${recBillsAll.length})`], ["CC", `💳 Cards (${ccCount})`], ["NONCC", `🏦 GIRO/Bank (${nonCcCount})`]].map(([k, lbl]) => `
+              <button onclick="recurringChannelFilter='${k}';renderApp()" class="px-2.5 py-1 rounded-md font-semibold ${recurringChannelFilter===k ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}">${lbl}</button>
+            `).join("")}
+          </div>
+        </div>
+        <!-- Mobile Stacked Cards (<640px) -->
+        <div class="sm:hidden space-y-2">
+          ${recFiltered.map(b => `
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-slate-100 truncate">${escHtml_(b.merchant)}</div>
+                  <div class="text-[11px] text-slate-400">${escHtml_(b.category)} • ${escHtml_(b.cadenceLabel)}</div>
+                </div>
+                <div class="text-right shrink-0 text-xs">${renderAmtCell(b)}</div>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-slate-800/60">
+                ${renderSrcPill(b)}
+                ${b.priorSources.length ? `<span class="text-[10px] text-amber-300">Moved from ${escHtml_(b.priorSources.join(", "))}</span>` : `<span class="text-[10px] text-slate-500 tabular-nums">Last ${escHtml_(b.lastMonth)}</span>`}
+              </div>
+            </div>`).join("") || `<div class="py-4 text-center text-xs text-slate-500">No recurring bills match this filter.</div>`}
+        </div>
+        <!-- Desktop Table (>=640px) -->
+        <div class="hidden sm:block overflow-x-auto max-h-80 overflow-y-auto">
+          <table class="w-full text-xs border-collapse">
+            <thead class="sticky top-0 bg-slate-900">
+              <tr class="border-b border-slate-800 text-slate-400 uppercase">
+                <th class="text-left py-2 pr-2">Merchant / Bill</th>
+                <th class="text-left py-2 pr-2">Category</th>
+                <th class="text-left py-2 px-2">Cadence</th>
+                <th class="text-left py-2 px-2">Payment Source</th>
+                <th class="text-right py-2 pl-2">Avg / Billed</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${recFiltered.map(b => `
+                <tr class="border-b border-slate-800/60">
+                  <td class="py-2 pr-2">
+                    <div class="font-medium text-slate-100">${escHtml_(b.merchant)}</div>
+                    ${b.priorSources.length ? `<div class="text-[10px] text-amber-300">Moved from ${escHtml_(b.priorSources.join(", "))}</div>` : ""}
+                  </td>
+                  <td class="py-2 pr-2 text-slate-300 whitespace-nowrap">${escHtml_(b.category)}</td>
+                  <td class="py-2 px-2 text-slate-400 whitespace-nowrap tabular-nums">${escHtml_(b.cadenceLabel)}</td>
+                  <td class="py-2 px-2">${renderSrcPill(b)}</td>
+                  <td class="py-2 pl-2 text-right whitespace-nowrap">${renderAmtCell(b)}</td>
+                </tr>`).join("") || `<tr><td colspan="5" class="py-5 text-center text-slate-500">No recurring bills match this filter.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+    })()}
     ${oneOffRows.length ? renderCatSection("One-Off &amp; Annual Sinking Funds", "Tracked against full-year funds (separate from monthly burn)", oneOffRows) : ""}
 
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -1116,6 +1331,15 @@ function renderCardsTab(wb) {
     return { ...r, ytd: ytdByCard[r.shortName] || 0, feeDays: days, isCutAtRenewal, isWaiveAndCut, isUrgentFee, group };
   }).sort((a, b) => (a.group === "ACTION" ? -1 : 1) - (b.group === "ACTION" ? -1 : 1) || b.ytd - a.ytd);
 
+  // Auto-detect recurring bills & group credit-card autopay by card (for cancellation safety & min-spend)
+  const { bills: allRecurringBills, totalSyncedMonths: recMonthsCount } = extractRecurringBills_(wb, "ALL");
+  const cardRecurringMap = {};
+  allRecurringBills.filter(b => b.isCard).forEach(b => {
+    if (!cardRecurringMap[b.activeSource]) cardRecurringMap[b.activeSource] = [];
+    cardRecurringMap[b.activeSource].push(b);
+  });
+  const nonCardRecurringCount = allRecurringBills.filter(b => !b.isCard).length;
+
   const urgentItems = [];
   rewardRows.forEach(r => {
     if (r.expStatus === "verified_exp" && r.expDays !== null && r.expDays <= 90 && r.balance > 0) {
@@ -1133,11 +1357,15 @@ function renderCardsTab(wb) {
       const dlTag = c.feeDays !== null
         ? (c.feeDays < 0 ? `Overdue ${Math.abs(c.feeDays)}d` : `Due in ${c.feeDays}d`)
         : c.verdict;
+      const attached = cardRecurringMap[c.shortName] || [];
+      const autopayWarn = attached.length
+        ? ` ⚠️ ${attached.length} recurring bill${attached.length > 1 ? "s" : ""} auto-charged here — move before cancelling.`
+        : "";
       urgentItems.push({
         tone: c.isWaiveAndCut || (c.feeDays !== null && c.feeDays <= 14) ? "rose" : "amber",
         tag: dlTag,
         title: `${c.shortName}${c.last4 ? ` (${c.last4})` : ""} — ${fmt(c.annualFee)} fee`,
-        detail: c.rule
+        detail: `${c.rule}${autopayWarn}`
       });
     }
   });
@@ -1418,6 +1646,70 @@ function renderCardsTab(wb) {
           ${l.samples.length ? `<div class="text-[11px] text-slate-500">Examples: ${l.samples.join(" • ")}</div>` : ""}
         </div>`).join("")}
     </div>` : ""}
+
+    ${(() => {
+      const cardNames = Object.keys(cardRecurringMap);
+      if (!cardNames.length) return "";
+      const portfolioByName = Object.fromEntries(portfolioRows.map(p => [p.shortName, p]));
+      const groupRank = g => g === "ACTION" ? 0 : (g === "CORE" ? 1 : (g === "BENCH" ? 2 : 3));
+      const cardGroups = cardNames.map(name => {
+        const bills = cardRecurringMap[name];
+        const meta = portfolioByName[name] || null;
+        const group = meta ? meta.group : "OTHER";
+        const monthlyTotal = bills.reduce((s, b) => s + b.monthlyEquiv, 0);
+        const minSpend = meta ? Number(meta.minSpend || 0) : 0;
+        return { name, bills, meta, group, monthlyTotal, minSpend };
+      }).sort((a, b) => groupRank(a.group) - groupRank(b.group) || b.monthlyTotal - a.monthlyTotal);
+
+      const totalCardBills = cardGroups.reduce((s, g) => s + g.bills.length, 0);
+      const totalCardMonthly = cardGroups.reduce((s, g) => s + g.monthlyTotal, 0);
+
+      return `
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold">🔄 Autopay &amp; Recurring Charges by Card (${totalCardBills} bills across ${cardGroups.length} cards)</h2>
+            <div class="text-[11px] text-slate-400 mt-0.5">Check before cancelling, replacing, or tracking min-spend • ~${fmt0(totalCardMonthly)}/mo across ${recMonthsCount} synced month${recMonthsCount > 1 ? "s" : ""}</div>
+          </div>
+          ${nonCardRecurringCount > 0 ? `<button onclick="activeTab='exp';recurringChannelFilter='NONCC';renderApp()" class="text-[11px] text-slate-400 hover:text-sky-400 whitespace-nowrap">+ ${nonCardRecurringCount} GIRO/Bank bills in Expenses →</button>` : ""}
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          ${cardGroups.map(g => {
+            const isAction = g.group === "ACTION";
+            const borderCls = isAction ? "border-rose-500/40 border-l-4 border-l-rose-500" : "border-slate-800";
+            const minPct = g.minSpend > 0 ? Math.min(100, Math.round((g.monthlyTotal / g.minSpend) * 100)) : 0;
+            return `
+              <div class="rounded-lg bg-slate-950/80 border ${borderCls} p-3 space-y-2">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-xs font-bold text-slate-100 truncate">
+                      💳 ${escHtml_(g.name)}${g.meta && g.meta.last4 ? ` <span class="text-slate-400 font-normal">(${escHtml_(g.meta.last4)})</span>` : ""}
+                    </div>
+                    <div class="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                      ${g.bills.length} recurring bill${g.bills.length > 1 ? "s" : ""} • ~<strong class="text-slate-200">${fmt0(g.monthlyTotal)}/mo</strong>
+                      ${g.minSpend > 0 ? ` • <span class="${minPct >= 100 ? 'text-emerald-400' : 'text-sky-400'}">Covers ${minPct}% of ${fmt0(g.minSpend)} min spend</span>` : ""}
+                    </div>
+                  </div>
+                  ${g.meta ? badge(g.meta.verdict) : ""}
+                </div>
+                ${isAction ? `<div class="px-2 py-1 rounded bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-300 font-medium">⚠️ Move ${g.bills.length === 1 ? "this bill" : `these ${g.bills.length} bills`} before cancelling or replacing this card.</div>` : ""}
+                <div class="divide-y divide-slate-800/70 border-t border-slate-800/70 pt-1">
+                  ${g.bills.map(b => `
+                    <div class="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <div class="min-w-0">
+                        <div class="text-slate-200 font-medium truncate">${escHtml_(b.merchant)}</div>
+                        <div class="text-[10px] text-slate-400">${escHtml_(b.category)} • ${escHtml_(b.cadenceLabel)}</div>
+                      </div>
+                      <div class="text-right shrink-0 tabular-nums font-semibold text-slate-100">
+                        ${b.cadenceType === "monthly" ? `${fmt(b.avgPerActiveMonth)}<span class="text-[10px] font-normal text-slate-400">/mo</span>` : `${fmt(b.lastAmount)} <span class="text-[10px] font-normal text-slate-400">1×</span>`}
+                      </div>
+                    </div>`).join("")}
+                </div>
+              </div>`;
+          }).join("")}
+        </div>
+      </div>`;
+    })()}
 
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
