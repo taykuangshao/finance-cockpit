@@ -393,18 +393,29 @@ function emptyState({ icon = "📭", title = "Nothing here yet", body = "", acti
 }
 
 /* Inline Toast, Confirm Modal, Skeleton & Sync Status Helpers */
-function showToast(msg, tone = "info", durationMs = 4500) {
+function showToast(msg, tone = "info", durationMs = 4500, action = null) {
   const root = document.getElementById("fcToastRoot");
   if (!root) return;
   const t = getTone_(tone);
   const el = document.createElement("div");
   el.setAttribute("role", tone === "bad" ? "alert" : "status");
-  el.className = `pointer-events-auto bg-slate-900 border ${t.border} rounded-xl px-3.5 py-3 shadow-lg shadow-black/40 flex items-start justify-between gap-2.5 text-xs`;
+  el.className = `pointer-events-auto bg-slate-900 border ${t.border} rounded-xl px-3.5 py-3 shadow-lg shadow-black/40 flex items-center justify-between gap-2.5 text-xs`;
   el.innerHTML = `
     <span class="${t.text} font-medium leading-relaxed">${escHtml_(msg)}</span>
-    <button type="button" aria-label="Dismiss notification" class="text-slate-400 hover:text-white px-1 leading-none">✕</button>`;
+    <div class="flex items-center gap-1.5 shrink-0">
+      ${action && action.label ? `<button type="button" data-toast-action="1" class="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-[11px] transition">${escHtml_(action.label)}</button>` : ""}
+      <button type="button" data-toast-close="1" aria-label="Dismiss notification" class="text-slate-400 hover:text-white px-1 leading-none">✕</button>
+    </div>`;
   const dismiss = () => { if (el.parentNode) el.parentNode.removeChild(el); };
-  el.querySelector("button").addEventListener("click", dismiss);
+  const closeBtn = el.querySelector("[data-toast-close]");
+  if (closeBtn) closeBtn.addEventListener("click", dismiss);
+  const actBtn = el.querySelector("[data-toast-action]");
+  if (actBtn && action && typeof action.onClick === "function") {
+    actBtn.addEventListener("click", () => {
+      dismiss();
+      action.onClick();
+    });
+  }
   root.appendChild(el);
   if (durationMs > 0) setTimeout(dismiss, durationMs);
 }
@@ -1361,50 +1372,290 @@ function goToNextAction_(tab, sub = "", anchor = "") {
   }
 }
 
-function collectNextActions_(wb) {
-  if (!wb) return [];
-  const actions = [];
+const LS_ACTION_ACKS = "fc_action_acks_v1";
+const ACTION_REGISTRY_ = {};
+
+function todayIso_() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function nextYm_(ym) {
+  const m = String(ym || "").trim().match(/^(\d{4})-(\d{2})$/);
+  if (!m) return "";
+  const y = Number(m[1]), mo = Number(m[2]);
+  return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`;
+}
+
+function daysSinceIso_(isoStr) {
+  const d = parseFlexDate_(isoStr);
+  if (!d) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((today.getTime() - d.getTime()) / 86400000);
+}
+
+function getLocalAcks_() {
+  try {
+    const raw = localStorage.getItem(LS_ACTION_ACKS);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === "object") ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveLocalAcks_(map) {
+  try {
+    localStorage.setItem(LS_ACTION_ACKS, JSON.stringify(map || {}));
+  } catch (e) {}
+}
+
+function parseSyncedAcks_(wb) {
+  const out = {};
+  ((wb && wb.cardRules) || []).filter(r => r.shortName === "__ACK__").forEach(r => {
+    const id = String(r.fullName || "").trim();
+    if (!id) return;
+    out[id] = {
+      id,
+      type: String(r.bank || "general").trim(),
+      card: String(r.last4 || "").trim(),
+      status: String(r.rewardType || "pending_verification").trim(),
+      billedMonth: String(r.bonusRate || "").trim(),
+      billedAmount: Number(r.minSpend || 0),
+      verifyAfter: String(r.deadline || "").trim(),
+      ackedDate: String(r.verdict || "").trim(),
+      note: String(r.rule || "").trim(),
+      synced: true
+    };
+  });
+  return out;
+}
+
+function getMergedAckMap_(wb, scopeKey = selectedScope) {
+  const synced = parseSyncedAcks_(wb);
+  const localAll = getLocalAcks_();
+  const localScope = (localAll[scopeKey] && typeof localAll[scopeKey] === "object") ? localAll[scopeKey] : {};
+  const merged = { ...localScope, ...synced };
+  const activeMap = {};
+  Object.entries(merged).forEach(([id, a]) => {
+    if (!a || !a.status) return;
+    // Verified and verification_failed never expire; unverified pending/done acks auto-resurface after 45d
+    if (a.status === "pending_verification" || a.status === "done") {
+      const age = daysSinceIso_(a.ackedDate);
+      if (age !== null && age > 45) return;
+    }
+    activeMap[id] = a;
+  });
+  return activeMap;
+}
+
+function upsertInMemoryAck_(ackObj) {
+  const wb = PAYLOAD && PAYLOAD.workbooks && PAYLOAD.workbooks[selectedScope];
+  if (!wb) return;
+  if (!Array.isArray(wb.cardRules)) wb.cardRules = [];
+  const idx = wb.cardRules.findIndex(r => r.shortName === "__ACK__" && String(r.fullName || "").trim() === ackObj.id);
+  const row = {
+    shortName: "__ACK__",
+    fullName: ackObj.id,
+    bank: ackObj.type || "general",
+    last4: ackObj.card || "",
+    rewardType: ackObj.status || "pending_verification",
+    bonusRate: ackObj.billedMonth || "",
+    minSpend: Number(ackObj.billedAmount || 0),
+    cap: 0,
+    annualFee: 0,
+    deadline: ackObj.verifyAfter || "",
+    verdict: ackObj.ackedDate || todayIso_(),
+    rule: ackObj.note || ""
+  };
+  if (idx >= 0) wb.cardRules[idx] = row;
+  else wb.cardRules.push(row);
+  try { localStorage.setItem(LS_CACHE, JSON.stringify(PAYLOAD)); } catch (e) {}
+}
+
+function removeInMemoryAck_(id) {
+  const wb = PAYLOAD && PAYLOAD.workbooks && PAYLOAD.workbooks[selectedScope];
+  if (!wb || !Array.isArray(wb.cardRules)) return;
+  wb.cardRules = wb.cardRules.filter(r => !(r.shortName === "__ACK__" && String(r.fullName || "").trim() === id));
+  try { localStorage.setItem(LS_CACHE, JSON.stringify(PAYLOAD)); } catch (e) {}
+}
+
+async function postAckToBridge_(payload) {
+  const { bridge, token } = getCreds();
+  if (!bridge || !token) return { ok: false, offline: true };
+  try {
+    const resp = await fetch(bridge, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ token, ...payload }),
+      redirect: "follow"
+    });
+    const text = await resp.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch (e) {}
+    if (!resp.ok || !json || !json.ok) {
+      return { ok: false, error: (json && json.error) || `HTTP ${resp.status}` };
+    }
+    return { ok: true, data: json };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+async function ackAction_(id) {
+  const item = ACTION_REGISTRY_[id];
+  if (!item) return;
+  const meta = item.ackMeta || {};
+  const isFeeWaiver = meta.type === "fee_waiver";
+  const ackObj = {
+    id,
+    type: meta.type || "general",
+    card: meta.card || "",
+    status: isFeeWaiver ? "pending_verification" : (meta.defaultStatus || "done"),
+    billedMonth: meta.billedMonth || "",
+    billedAmount: Number(meta.billedAmount || 0),
+    verifyAfter: meta.verifyAfter || "",
+    ackedDate: todayIso_(),
+    note: meta.note || (isFeeWaiver && meta.verifyAfter ? `Marked done — verify credit on ${meta.verifyAfter} stmt` : "Marked done on dashboard"),
+    synced: false
+  };
+
+  // Optimistic local + in-memory update
+  const localAll = getLocalAcks_();
+  if (!localAll[selectedScope]) localAll[selectedScope] = {};
+  localAll[selectedScope][id] = ackObj;
+  saveLocalAcks_(localAll);
+  upsertInMemoryAck_(ackObj);
+  renderApp();
+
+  const msg = isFeeWaiver && ackObj.verifyAfter
+    ? `Marked done — will verify on ${ackObj.verifyAfter} statement`
+    : `Marked done: ${item.label}`;
+  showToast(msg, "good", 6500, { label: "Undo", onClick: () => unackAction_(id) });
+
+  const res = await postAckToBridge_({
+    op: "ack",
+    scope: selectedScope,
+    id: ackObj.id,
+    type: ackObj.type,
+    card: ackObj.card,
+    status: ackObj.status,
+    billedMonth: ackObj.billedMonth,
+    billedAmount: ackObj.billedAmount,
+    verifyAfter: ackObj.verifyAfter,
+    ackedDate: ackObj.ackedDate,
+    note: ackObj.note
+  });
+  if (res.ok) {
+    // Synced to Sheet; remove redundant local copy
+    const curLocal = getLocalAcks_();
+    if (curLocal[selectedScope]) {
+      delete curLocal[selectedScope][id];
+      saveLocalAcks_(curLocal);
+    }
+  } else if (!res.offline) {
+    showToast("Saved on this device — re-deploy Bridge.gs once to sync across devices", "warn", 5500);
+  }
+}
+
+async function unackAction_(id) {
+  const localAll = getLocalAcks_();
+  if (localAll[selectedScope]) {
+    delete localAll[selectedScope][id];
+    saveLocalAcks_(localAll);
+  }
+  removeInMemoryAck_(id);
+  renderApp();
+  showToast("Restored to Next Actions", "info", 3500);
+
+  const res = await postAckToBridge_({
+    op: "unack",
+    scope: selectedScope,
+    id
+  });
+  if (!res.ok && !res.offline) {
+    showToast("Restored locally — re-deploy Bridge.gs once to sync undo across devices", "warn", 5000);
+  }
+}
+
+function collectNextActionsWithState_(wb) {
+  if (!wb) return { active: [], pending: [], verified: [] };
+  const rawActions = [];
   const seenKeys = new Set();
   const pushAction = item => {
-    const k = `${item.tab}|${item.label}`;
+    const k = item.id || `${item.tab}|${item.label}`;
     if (seenKeys.has(k)) return;
     seenKeys.add(k);
-    actions.push(item);
+    rawActions.push({ ...item, id: k });
   };
 
   // 1. Card billed annual fees, upcoming fee renewals, and verified expiring points
   const billedFeesByCard = {};
+  const billedFeeMonthByCard = {};
   (wb.transactions || []).filter(t => t.costType !== "Excluded" && t.channel === "Credit Card" && isAnnualFeePosting_(t)).forEach(t => {
-    billedFeesByCard[t.source] = (billedFeesByCard[t.source] || 0) + Number(t.amount || 0);
+    const src = t.source;
+    const m = String(t.month || "").trim();
+    if (!billedFeeMonthByCard[src] || m > billedFeeMonthByCard[src]) {
+      billedFeeMonthByCard[src] = m;
+    }
+  });
+  (wb.transactions || []).filter(t => t.costType !== "Excluded" && t.channel === "Credit Card" && isAnnualFeePosting_(t)).forEach(t => {
+    const src = t.source;
+    const latestM = billedFeeMonthByCard[src] || "";
+    if (!latestM || String(t.month || "").trim() === latestM) {
+      billedFeesByCard[src] = (billedFeesByCard[src] || 0) + Number(t.amount || 0);
+    }
   });
   (wb.cardRules || []).filter(r => !String(r.shortName || "").startsWith("__")).forEach(r => {
     const vUp = String(r.verdict || "").toUpperCase();
     const isCutAtRenewal = vUp.includes("CUT AT RENEWAL") || vUp.includes("SAME-BANK");
     const isWaiveAndCut = !isCutAtRenewal && (vUp.includes("CUT") || vUp.includes("WAIVE") || vUp.includes("CANCEL"));
     const billedAmt = Number(billedFeesByCard[r.shortName] || 0);
+    const billedMonth = billedFeeMonthByCard[r.shortName] || String(r.deadline || "").slice(0, 7) || todayIso_().slice(0, 7);
     const days = daysUntil_(parseFlexDate_(r.deadline));
     if (billedAmt > 0 || isWaiveAndCut) {
       const feeAmt = billedAmt > 0 ? billedAmt : Number(r.annualFee || 0);
+      const verifyAfter = nextYm_(billedMonth);
       pushAction({
+        id: `card_fee|${r.shortName}|${billedMonth}`,
         tone: "bad",
         priority: 0,
         badge: billedAmt > 0 ? "Fee billed" : "Waive & Cut",
         label: `${r.shortName}${feeAmt > 0 ? ` (${fmt0(feeAmt)})` : ""}`,
         tab: "cards",
         sub: "lab",
-        tabHint: "Cards"
+        tabHint: "Cards",
+        ackMeta: {
+          type: "fee_waiver",
+          card: r.shortName,
+          billedMonth,
+          billedAmount: Number(feeAmt.toFixed(2)),
+          verifyAfter,
+          note: verifyAfter ? `Waived / handled — verify credit on ${verifyAfter} stmt` : "Waived / handled on dashboard"
+        }
       });
     } else if (!isCutAtRenewal && Number(r.annualFee || 0) > 0 && days !== null && days >= -14 && days <= 45) {
       const urgent = days <= 30;
       const dTxt = days === 0 ? "today" : (days < 0 ? `${Math.abs(days)}d ago` : `${days}d`);
+      const dlKey = String(r.deadline || "soon").trim();
       pushAction({
+        id: `card_renewal|${r.shortName}|${dlKey}`,
         tone: urgent ? "bad" : "warn",
         priority: urgent ? 1 : 2,
         badge: urgent ? "≤30d" : "Renewal",
         label: `${r.shortName} fee check (${dTxt})`,
         tab: "cards",
         sub: "lab",
-        tabHint: "Cards"
+        tabHint: "Cards",
+        ackMeta: {
+          type: "card_renewal",
+          card: r.shortName,
+          billedMonth: dlKey.slice(0, 7),
+          billedAmount: Number(r.annualFee || 0),
+          defaultStatus: "done",
+          note: `Fee renewal checked (${dlKey})`
+        }
       });
     }
   });
@@ -1412,13 +1663,20 @@ function collectNextActions_(wb) {
     if (r.expStatus === "verified_exp" && r.expDays !== null && r.expDays <= 60 && r.balance > 0) {
       const urgent = r.expDays <= 30;
       pushAction({
+        id: `reward_exp|${r.program}|${r.expiry}`,
         tone: urgent ? "bad" : "warn",
         priority: urgent ? 1 : 2,
         badge: `${r.expDays}d`,
         label: `${r.program} points exp`,
         tab: r.bank === "Singapore Airlines" ? "travel" : "cards",
         sub: "lab",
-        tabHint: r.bank === "Singapore Airlines" ? "Travel" : "Cards"
+        tabHint: r.bank === "Singapore Airlines" ? "Travel" : "Cards",
+        ackMeta: {
+          type: "reward_exp",
+          card: r.program,
+          defaultStatus: "done",
+          note: `Handled ${r.program} expiry (${r.expiry})`
+        }
       });
     }
   });
@@ -1434,7 +1692,9 @@ function collectNextActions_(wb) {
       const urgent = days <= 30;
       const shortName = String(r.fullName || "").split("(")[0].trim();
       const dTxt = days === 0 ? "today" : (days < 0 ? `${Math.abs(days)}d ago` : `${days}d`);
+      const dlKey = String(r.deadline || "").trim();
       pushAction({
+        id: `ins_renewal|${shortName}|${dlKey}`,
         tone: urgent ? "bad" : "warn",
         priority: urgent ? 1 : 2,
         badge: urgent ? `Renews ${dTxt}` : `${dTxt}`,
@@ -1442,7 +1702,13 @@ function collectNextActions_(wb) {
         owner: isJoint ? "" : owner,
         days,
         tab: "ins",
-        tabHint: "Cover"
+        tabHint: "Cover",
+        ackMeta: {
+          type: "ins_renewal",
+          card: shortName,
+          defaultStatus: "done",
+          note: `Renewal acknowledged (${dlKey})`
+        }
       });
     }
   });
@@ -1460,28 +1726,45 @@ function collectNextActions_(wb) {
         if (!isUrgent && !isDatedSoon) return;
         const clean = seg.replace(/\s+/g, " ").trim();
         const shortSeg = clean.length > 52 ? `${clean.slice(0, 49).replace(/\s+\S*$/, "")}…` : clean;
+        const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 40);
         pushAction({
+          id: `ins_meta|${owner || "all"}|${slug}`,
           tone: isUrgent ? "bad" : "warn",
           priority: isUrgent ? 0 : 2,
           badge: isUrgent ? "Urgent" : "Plan",
           label: shortSeg,
           owner,
           tab: "ins",
-          tabHint: "Cover"
+          tabHint: "Cover",
+          ackMeta: {
+            type: "ins_action",
+            card: owner || "Insurance",
+            defaultStatus: "done",
+            note: `Completed: ${shortSeg}`
+          }
         });
       });
     } else if (r.fullName === "synergy") {
       const days = daysUntil_(parseFlexDate_(r.deadline));
       if (days !== null && days >= -7 && days <= 60) {
         const urgent = days <= 30;
+        const title = String(r.bank || "Insurance trigger");
+        const dlKey = String(r.deadline || "").trim();
         pushAction({
+          id: `ins_synergy|${title}|${dlKey}`,
           tone: urgent ? "bad" : "warn",
           priority: urgent ? 1 : 2,
           badge: `${days}d`,
-          label: String(r.bank || "Insurance trigger"),
+          label: title,
           days,
           tab: "ins",
-          tabHint: "Cover"
+          tabHint: "Cover",
+          ackMeta: {
+            type: "ins_action",
+            card: title,
+            defaultStatus: "done",
+            note: `Completed (${dlKey})`
+          }
         });
       }
     }
@@ -1498,13 +1781,20 @@ function collectNextActions_(wb) {
       if (a.valueSgd > capSgd + 500) {
         const shortAcc = String(a.name || "").split("(")[0].trim();
         pushAction({
+          id: `wealth_idle|${shortAcc}`,
           tone: "warn",
           priority: 2,
           badge: `+${fmt0(a.valueSgd - capSgd)} idle`,
           label: `Move ${shortAcc} > ${fmt0(capSgd)} cap`,
           tab: "nw",
           anchor: "nwSignals",
-          tabHint: "Wealth"
+          tabHint: "Wealth",
+          ackMeta: {
+            type: "wealth_signal",
+            card: shortAcc,
+            defaultStatus: "done",
+            note: "Snoozed for 45d (transfer initiated)"
+          }
         });
       }
     }
@@ -1517,13 +1807,20 @@ function collectNextActions_(wb) {
     if (share >= singleStockCapPct) {
       const shortStock = String(topSingle.name || "").split("(")[0].trim();
       pushAction({
+        id: `wealth_conc|${shortStock}`,
         tone: "warn",
         priority: 2,
         badge: `${share.toFixed(0)}% eq`,
         label: `Concentration: ${shortStock} (> ${singleStockCapPct}% cap)`,
         tab: "nw",
         anchor: "nwSignals",
-        tabHint: "Wealth"
+        tabHint: "Wealth",
+        ackMeta: {
+          type: "wealth_signal",
+          card: shortStock,
+          defaultStatus: "done",
+          note: "Snoozed for 45d (quarterly trim on track)"
+        }
       });
     }
   }
@@ -1537,16 +1834,57 @@ function collectNextActions_(wb) {
     const hasUrgentDoc = pendingInsDocs.some(d => /within\s+1\s*mo|post-\d{1,2}\s+\w+|urgent/i.test(`${d.priority} ${d.steps}`));
     const breakdown = missingStmts > 0 && missingInsDocs > 0 ? ` (${missingInsDocs} ins, ${missingStmts} stmt)` : "";
     pushAction({
+      id: `missing_docs|${totalMissing}`,
       tone: hasUrgentDoc ? "bad" : "warn",
       priority: hasUrgentDoc ? 1 : 2,
       badge: `${totalMissing} pending`,
       label: `Missing Docs${breakdown}`,
       tab: "docs",
-      tabHint: "Docs"
+      tabHint: "Docs",
+      ackMeta: {
+        type: "missing_docs",
+        card: "Docs",
+        defaultStatus: "done",
+        note: `Snoozed (${totalMissing} pending; auto-resurfaces if new docs become missing)`
+      }
     });
   }
 
-  return actions.sort((a, b) => a.priority - b.priority || (a.tone === "bad" ? -1 : 1) - (b.tone === "bad" ? -1 : 1));
+  // Register metadata for 1-click ackAction_(id) and partition by ack status
+  const ackMap = getMergedAckMap_(wb);
+  const active = [];
+  const pending = [];
+  const verified = [];
+
+  rawActions.forEach(item => {
+    ACTION_REGISTRY_[item.id] = item;
+    const ack = ackMap[item.id];
+    if (!ack) {
+      active.push(item);
+      return;
+    }
+    if (ack.status === "verified") {
+      verified.push({ ...item, ack });
+    } else if (ack.status === "verification_failed") {
+      active.push({
+        ...item,
+        tone: "bad",
+        priority: 0,
+        badge: "Waiver missing",
+        label: `${item.label} — ${ack.note || "verify with bank"}`,
+        ack
+      });
+    } else {
+      pending.push({ ...item, ack });
+    }
+  });
+
+  active.sort((a, b) => a.priority - b.priority || (a.tone === "bad" ? -1 : 1) - (b.tone === "bad" ? -1 : 1));
+  return { active, pending, verified };
+}
+
+function collectNextActions_(wb) {
+  return collectNextActionsWithState_(wb).active;
 }
 
 /* TAB 2: Clean Personal / Household Expenses View */
@@ -2285,21 +2623,39 @@ function renderNetWorthTab(wb) {
     };
   });
 
-  // Next Actions strip (#13)
-  const nextActions = collectNextActions_(wb);
+  // Next Actions strip (#13) with 1-click ✓ check-off & Pending Verification drawer
+  const { active: nextActions, pending: pendingActions } = collectNextActionsWithState_(wb);
   const topNextActions = nextActions.slice(0, 5);
   const moreNextActions = nextActions.slice(5);
+  const escJsStr_ = s => String(s || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   const renderActionChip = a => {
     const t = getTone_(a.tone);
-    const tabJs = String(a.tab || "nw").replace(/'/g, "\\'");
-    const subJs = String(a.sub || "").replace(/'/g, "\\'");
-    const ancJs = String(a.anchor || "").replace(/'/g, "\\'");
-    return `<button type="button" onclick="goToNextAction_('${tabJs}','${subJs}','${ancJs}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg border ${t.bg} ${t.border} text-left text-xs inline-flex items-center gap-1.5 hover:brightness-110 transition">
-      <span class="w-2 h-2 rounded-full shrink-0" style="background:${t.hex}" aria-hidden="true"></span>
-      <span class="font-semibold ${t.text} shrink-0">${escHtml_(a.badge)}</span>
-      <span class="text-slate-100">${escHtml_(a.label)}</span>
-      <span class="text-slate-400 shrink-0">→ ${escHtml_(a.tabHint)}</span>
-    </button>`;
+    const tabJs = escJsStr_(a.tab || "nw");
+    const subJs = escJsStr_(a.sub || "");
+    const ancJs = escJsStr_(a.anchor || "");
+    const idJs = escJsStr_(a.id || "");
+    return `<div class="inline-flex items-stretch rounded-lg border ${t.bg} ${t.border} overflow-hidden">
+      <button type="button" onclick="goToNextAction_('${tabJs}','${subJs}','${ancJs}')" class="min-h-[36px] px-2.5 py-1.5 text-left text-xs inline-flex items-center gap-1.5 hover:brightness-110 transition">
+        <span class="w-2 h-2 rounded-full shrink-0" style="background:${t.hex}" aria-hidden="true"></span>
+        <span class="font-semibold ${t.text} shrink-0">${escHtml_(a.badge)}</span>
+        <span class="text-slate-100">${escHtml_(a.label)}</span>
+        <span class="text-slate-400 shrink-0">→ ${escHtml_(a.tabHint)}</span>
+      </button>
+      <button type="button" onclick="ackAction_('${idJs}')" title="Mark done (moves to Pending Verification; Undo anytime)" aria-label="Mark ${escHtml_(a.label)} done" class="min-h-[36px] px-2 border-l ${t.border} text-xs font-bold text-slate-300 hover:text-emerald-300 hover:bg-emerald-500/15 transition">✓</button>
+    </div>`;
+  };
+  const renderPendingChip = a => {
+    const idJs = escJsStr_(a.id || "");
+    const ack = a.ack || {};
+    const statusTxt = ack.status === "pending_verification" && ack.verifyAfter
+      ? `Verify on ${ack.verifyAfter} stmt`
+      : (ack.ackedDate ? `Done ${ack.ackedDate}` : "Done");
+    return `<div class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-xs">
+      <span class="text-emerald-300 font-semibold">✓</span>
+      <span class="text-slate-200">${escHtml_(a.label)}</span>
+      <span class="text-slate-400 text-[11px]">• ${escHtml_(statusTxt)}</span>
+      <button type="button" onclick="unackAction_('${idJs}')" class="ml-0.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium transition">Undo</button>
+    </div>`;
   };
 
   // Wealth Signals
@@ -2358,23 +2714,31 @@ function renderNetWorthTab(wb) {
     : 0;
 
   return `
-    ${nextActions.length ? `
+    ${(nextActions.length || pendingActions.length) ? `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2 shadow-sm shadow-black/25">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-200">⚡ Next Actions (${nextActions.length})</h2>
-          <span class="text-xs text-slate-400 hidden sm:inline">Urgent &amp; upcoming across cards, insurance, wealth &amp; docs</span>
+          <span class="text-xs text-slate-400 hidden sm:inline">Tap ✓ to mark done (verified on next statement • Undo anytime)</span>
         </div>
         <span class="text-xs text-slate-400">Red = ≤30d / billed • Amber = soon</span>
       </div>
+      ${nextActions.length ? `
       <div class="flex flex-wrap gap-1.5">
         ${topNextActions.map(renderActionChip).join("")}
-      </div>
+      </div>` : `<p class="text-xs text-emerald-300 font-medium">All active actions ticked off ✓</p>`}
       ${moreNextActions.length ? `
       <details class="text-xs text-slate-400 pt-0.5">
         <summary class="cursor-pointer hover:text-slate-200 select-none font-medium">+${moreNextActions.length} more action${moreNextActions.length > 1 ? "s" : ""}</summary>
         <div class="flex flex-wrap gap-1.5 mt-2">
           ${moreNextActions.map(renderActionChip).join("")}
+        </div>
+      </details>` : ""}
+      ${pendingActions.length ? `
+      <details class="text-xs text-slate-400 pt-0.5">
+        <summary class="cursor-pointer hover:text-emerald-300 select-none font-medium text-emerald-300/90">✓ Pending Verification / Done (${pendingActions.length})</summary>
+        <div class="flex flex-wrap gap-1.5 mt-2">
+          ${pendingActions.map(renderPendingChip).join("")}
         </div>
       </details>` : ""}
     </div>` : ""}
@@ -2938,6 +3302,15 @@ function renderCardsTab(wb) {
   });
 
   // Build portfolio rows & separate Fees Already Billed (Urgent) from Renewal Watch (Low Priority)
+  const cardAckMap = getMergedAckMap_(wb);
+  const billedFeeMonthByCard = {};
+  ccTx.forEach(t => {
+    if (!isAnnualFeePosting_(t)) return;
+    const m = String(t.month || "").trim();
+    if (!billedFeeMonthByCard[t.source] || m > billedFeeMonthByCard[t.source]) {
+      billedFeeMonthByCard[t.source] = m;
+    }
+  });
   const portfolioRows = rawCards.map(r => {
     const dObj = parseFlexDate_(r.deadline);
     const days = daysUntil_(dObj);
@@ -2945,12 +3318,16 @@ function renderCardsTab(wb) {
     const isCutAtRenewal = vUp.includes("CUT AT RENEWAL") || vUp.includes("SAME-BANK");
     const isWaiveAndCut = !isCutAtRenewal && (vUp.includes("CUT") || vUp.includes("WAIVE") || vUp.includes("CANCEL"));
     const billedAmt = Number(billedFeesByCard[r.shortName] || 0);
-    const isFeeBilled = billedAmt > 0 || isWaiveAndCut;
+    const billedMonth = billedFeeMonthByCard[r.shortName] || String(r.deadline || "").slice(0, 7) || todayIso_().slice(0, 7);
+    const feeAck = cardAckMap[`card_fee|${r.shortName}|${billedMonth}`] || null;
+    const isFeeVerified = feeAck && feeAck.status === "verified";
+    const isFeePendingVerify = feeAck && (feeAck.status === "pending_verification" || feeAck.status === "done");
+    const isFeeBilled = !isFeeVerified && (billedAmt > 0 || isWaiveAndCut);
     const isRenewalWatch = !isFeeBilled && Number(r.annualFee || 0) > 0 && (isCutAtRenewal || (days !== null && days >= -45 && days <= 60));
-    const group = isFeeBilled
+    const group = (isFeeBilled && !isFeePendingVerify)
       ? "ACTION"
       : ((isCutAtRenewal || vUp.includes("BENCH")) ? "BENCH" : "CORE");
-    return { ...r, ytd: ytdByCard[r.shortName] || 0, feeDays: days, billedAmt, isCutAtRenewal, isWaiveAndCut, isFeeBilled, isRenewalWatch, group };
+    return { ...r, ytd: ytdByCard[r.shortName] || 0, feeDays: days, billedAmt, billedMonth, feeAck, isFeePendingVerify, isCutAtRenewal, isWaiveAndCut, isFeeBilled, isRenewalWatch, group };
   }).sort((a, b) => (a.group === "ACTION" ? -1 : 1) - (b.group === "ACTION" ? -1 : 1) || b.ytd - a.ytd);
 
   // Auto-detect recurring bills & group credit-card autopay by card (for cancellation safety)
@@ -2980,18 +3357,28 @@ function renderCardsTab(wb) {
       }
     });
     portfolioRows.forEach(c => {
-      if (c.isFeeBilled) {
+      if (c.isFeeBilled && c.isFeePendingVerify) {
+        const feeShow = c.billedAmt > 0 ? c.billedAmt : Number(c.annualFee || 0);
+        const verStr = c.feeAck && c.feeAck.verifyAfter ? `Verify ${c.feeAck.verifyAfter} stmt` : "Pending verification";
+        renewalWatchItems.push({
+          tone: "good",
+          tag: `✓ ${verStr}`,
+          title: `${c.shortName}${c.last4 ? ` (${c.last4})` : ""} — ${feeShow > 0 ? fmt(feeShow) : "fee waived"}`,
+          detail: (c.feeAck && c.feeAck.note) || "Marked done on dashboard — will auto-verify when next statement arrives."
+        });
+      } else if (c.isFeeBilled) {
         const attached = cardRecurringMap[c.shortName] || [];
         const autopayWarn = attached.length
           ? ` ⚠️ ${attached.length} recurring bill${attached.length > 1 ? "s" : ""} auto-charged here — move before cancelling.`
           : "";
         const feeShow = c.billedAmt > 0 ? c.billedAmt : Number(c.annualFee || 0);
-        const tag = c.billedAmt > 0 ? "Fee billed" : "Waive & Cut";
+        const isFailed = c.feeAck && c.feeAck.status === "verification_failed";
+        const tag = isFailed ? "Waiver missing" : (c.billedAmt > 0 ? "Fee billed" : "Waive & Cut");
         urgentItems.push({
           tone: "bad",
           tag,
           title: `${c.shortName}${c.last4 ? ` (${c.last4})` : ""} — ${feeShow > 0 ? fmt(feeShow) : "fee action"}`,
-          detail: `${c.rule}${autopayWarn}`
+          detail: `${isFailed && c.feeAck.note ? `${c.feeAck.note} • ` : ""}${c.rule}${autopayWarn}`
         });
       } else if (c.isRenewalWatch) {
         const dlTag = c.isCutAtRenewal
@@ -5154,9 +5541,11 @@ function renderInsuranceTab(wb) {
         ${deadlineChips.map(c => {
           const t = getTone_(c.tone);
           const ownerPrefix = (resolvedOwner === "ALL" && c.owner) ? `${escHtml_(c.owner)}: ` : "";
+          const idJs = c.id ? String(c.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'") : "";
           return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${t.bg} ${t.border} text-slate-200 max-w-full">
             ${statusBadge(escHtml_(c.badge), c.tone)}
             <span class="truncate">${ownerPrefix}${escHtml_(c.label)}</span>
+            ${idJs ? `<button type="button" onclick="ackAction_('${idJs}')" title="Mark done (Undo anytime)" aria-label="Mark ${escHtml_(c.label)} done" class="ml-0.5 px-1.5 py-0.5 rounded bg-slate-900/60 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 font-bold leading-none transition">✓</button>` : ""}
           </span>`;
         }).join("")}
       </div>` : ""}
