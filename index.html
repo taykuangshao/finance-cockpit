@@ -3603,12 +3603,12 @@ function renderCardsTab(wb) {
   const last4Of = name => (ruleByName[name] && ruleByName[name].last4) ? ruleByName[name].last4 : "";
   const rateOf = (name, fb) => (ruleByName[name] && ruleByName[name].bonusRate) ? ruleByName[name].bonusRate : fb;
 
-  // Parse __TAP__ static routing entries (with new col 7 min_spend_sgd, col 8 sub_cap_sgd, col 11 ||sub_caps)
+  // Parse __TAP__ static routing entries (col 7 min_spend_sgd, col 8 sub_cap_sgd, col 11 sub_cats||tip||sub_caps||trigger)
   const parsedTapItems = (wb.cardRules || []).filter(r => r.shortName === "__TAP__").map(r => {
     const parts = String(r.verdict || "solo|").split("|");
     const backup = parts.length > 1 ? parts[parts.length - 1] : "";
     const modes = parts.length > 1 ? parts.slice(0, -1).filter(Boolean) : ["solo"];
-    const [subCatsStr = "", tip = "", subCapsStr = ""] = String(r.rule || "").split("||");
+    const [subCatsStr = "", tip = "", subCapsStr = "", trigger = ""] = String(r.rule || "").split("||");
     const capNum = Number(r.minSpend || 0);
     const primary = r.rewardType || "";
     const ruleObj = ruleByName[primary];
@@ -3629,15 +3629,16 @@ function renderCardsTab(wb) {
       fallback: backup || "Overflow card",
       modes,
       subCats: subCatsStr,
-      tip: tip || ""
+      tip: tip || "",
+      trigger: trigger.trim()
     };
   });
 
   const fallbackTapItems = [
-    { id: "dining_solo", icon: "🍽️", label: "Dining & Restaurants", card: "UOB Lady's", rate: rateOf("UOB Lady's", "4 mpd (5.0%)"), cap: 750, minSpend: 0, subCap: 750, subCaps: [{ key: "dining", label: "Dining", cap: 750 }, { key: "travel", label: "Travel", cap: 750 }], capLabel: "S$750 Dining sub-cap", fallback: "UOB Pref Visa / HSBC Rev", modes: ["solo"], subCats: "Dining", tip: "Select Dining as 1 of your 2 bonus categories (S$750/mo cap per category, S$0 min spend)." },
-    { id: "contactless", icon: "📱", label: "Contactless Apple/Google Pay", card: "UOB Pref Visa", rate: rateOf("UOB Pref Visa", "4 mpd (5.0%)"), cap: capOf("UOB Pref Visa", 1200), minSpend: 0, subCap: 600, subCaps: [{ key: "contactless", label: "Contactless", cap: 600 }, { key: "online", label: "Online", cap: 600 }], capLabel: "S$600 contactless + S$600 online", fallback: "HSBC Rev", modes: ["solo", "joint"], subCats: "", tip: "S$600 contactless + S$600 online (S$1,200/mo total, S$0 min spend)." },
-    { id: "transit_groceries", icon: "🚇", label: "SimplyGo MRT/Bus & Groceries", card: "Citi SMRT", rate: rateOf("Citi SMRT", "5.0% Cashback"), cap: capOf("Citi SMRT", 1000), minSpend: 500, subCap: null, subCaps: [], capLabel: "S$12k/yr (min S$500/mo)", fallback: "Maybank XL CB", modes: ["solo", "joint"], subCats: "Public Transit|Groceries", tip: "5% SimplyGo, Groceries & Online (needs S$500/mo min spend)." },
-    { id: "dining_joint", icon: "💳", label: "Dining, Shopping & Lifestyle", card: "Maybank XL CB", rate: rateOf("Maybank XL CB", "5.0% Cashback"), cap: capOf("Maybank XL CB", 1600), minSpend: 500, subCap: null, subCaps: [], capLabel: "S$1,600/mo (min S$500)", fallback: "UOB Pref Visa", modes: ["joint"], subCats: "", tip: "5% up to S$1,600/mo (min S$500/cal mo; supp counts)." }
+    { id: "dining_solo", icon: "🍽️", label: "Dining & Restaurants", card: "UOB Lady's", rate: rateOf("UOB Lady's", "4 mpd (5.0%)"), cap: 750, minSpend: 0, subCap: 750, subCaps: [{ key: "dining", label: "Dining", cap: 750 }, { key: "travel", label: "Travel", cap: 750 }], capLabel: "S$750 Dining sub-cap", fallback: "UOB Pref Visa / HSBC Rev", modes: ["solo"], subCats: "Dining", tip: "Select Dining as 1 of your 2 bonus categories (S$750/mo cap per category, S$0 min spend).", trigger: "" },
+    { id: "contactless", icon: "📱", label: "Contactless, SimplyGo & Groceries", card: "UOB Pref Visa", rate: rateOf("UOB Pref Visa", "4 mpd (5.0%)"), cap: capOf("UOB Pref Visa", 1200), minSpend: 0, subCap: 600, subCaps: [{ key: "contactless", label: "Contactless", cap: 600 }, { key: "online", label: "Online", cap: 600 }], capLabel: "S$600 contactless + S$600 online", fallback: "HSBC Rev", modes: ["solo", "joint"], subCats: "Public Transit|Groceries", tip: "S$600 contactless (incl. SimplyGo & groceries) + S$600 online (S$0 min spend).", trigger: "" },
+    { id: "transit_groceries", icon: "🚇", label: "SimplyGo MRT/Bus & Groceries", card: "Citi SMRT", rate: rateOf("Citi SMRT", "5.0% Cashback"), cap: capOf("Citi SMRT", 1000), minSpend: 500, subCap: null, subCaps: [], capLabel: "S$12k/yr (min S$500/mo)", fallback: "UOB Pref Visa / HSBC Rev", modes: ["joint"], subCats: "Public Transit|Groceries", tip: "5% SimplyGo, Groceries & Online (needs S$500/mo min spend).", trigger: "" },
+    { id: "dining_joint", icon: "💳", label: "Dining, Shopping & Lifestyle", card: "Maybank XL CB", rate: rateOf("Maybank XL CB", "5.0% Cashback"), cap: capOf("Maybank XL CB", 1600), minSpend: 500, subCap: null, subCaps: [], capLabel: "S$1,600/mo (min S$500)", fallback: "UOB Pref Visa", modes: ["joint"], subCats: "", tip: "5% up to S$1,600/mo (min S$500/cal mo; supp counts).", trigger: "" }
   ];
 
   const allTap = parsedTapItems.length ? parsedTapItems : fallbackTapItems;
@@ -3810,7 +3811,7 @@ function renderCardsTab(wb) {
       }">${label}</button>`;
     };
 
-    const renderStaticTapCard = (g, idx, total) => {
+    const renderStaticTapCard = (g, idx, total, isBench = false) => {
       const spanCls = cardSpanCls_(idx, total, 3);
       const l4 = last4Of(g.card);
       const isLowRate = /1\.\d%/.test(g.rate) && !/mpd/i.test(g.rate);
@@ -3824,12 +3825,13 @@ function renderCardsTab(wb) {
       const capLabelAlreadyHasAll = subCapInline && g.subCaps.every(sc => capText.toLowerCase().includes(sc.key.replace(/_/g, " ")) || capText.toLowerCase().includes(sc.key.split("_")[0]));
 
       return `
-        <div class="${spanCls} bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2 shadow-sm shadow-black/25">
+        <div class="${spanCls} bg-slate-900 border ${isBench ? "border-amber-500/25" : "border-slate-800"} rounded-xl p-3.5 space-y-2 shadow-sm shadow-black/25">
           <div class="flex items-start gap-2.5">
             <span class="text-lg leading-none pt-0.5 shrink-0" aria-hidden="true">${g.icon}</span>
             <div class="min-w-0 flex-1 space-y-1">
               <div class="text-xs font-medium text-slate-400 break-words leading-snug">${escHtml_(g.label)}</div>
               <div class="text-sm font-bold text-slate-100 break-words leading-snug">${escHtml_(g.card)}</div>
+              ${isBench && g.trigger ? `<div><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[11px] font-semibold text-amber-200">⚡ Trigger: ${escHtml_(g.trigger)}</span></div>` : ""}
               <div class="flex flex-wrap items-center gap-1.5 pt-0.5 tabular-nums">
                 ${statusBadge(escHtml_(g.rate), rateTone)}
                 ${statusBadge(escHtml_(capText), capTone)}
@@ -3854,10 +3856,15 @@ function renderCardsTab(wb) {
         </div>`;
     };
 
+    const allZeroMinSpend = primaryTap.length > 0 && primaryTap.every(g => Number(g.minSpend || 0) <= 0);
+    const everydaySubtitle = activeTapMode === "joint"
+      ? `🏠 Joint Everyday Core (${primaryTap.length} cards) • Shared monthly routing`
+      : `👤 Everyday Monthly Core (${primaryTap.length} cards) • ${allZeroMinSpend ? "Tap every month — S$0 min-spend risk" : "Normal monthly routine"}`;
+
     return `
       ${toggleBar}
       <div class="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400">
-        <span>${activeTapMode === "joint" ? "🏠 Joint 3-Card Static Routing" : "👤 Solo Static Routing"} • Static card, cap &amp; fallback guide</span>
+        <span>${everydaySubtitle}</span>
         ${urgentItems.length ? `<button type="button" onclick="setCardView_('lab')" class="text-rose-300 font-semibold hover:underline whitespace-nowrap">${urgentItems.length} fee/points alert${urgentItems.length > 1 ? "s" : ""} →</button>` : ""}
       </div>
       <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Tap Guide categories">
@@ -3865,13 +3872,13 @@ function renderCardsTab(wb) {
         ${primaryTap.map(g => chipBtn(g.id, `${g.icon} ${escHtml_(shortTapChipLabel_(g.label))}`)).join("")}
       </div>
       <div class="grid ${cardGridCols_(visiblePrimary.length, 3)} gap-2.5">
-        ${visiblePrimary.map((g, idx) => renderStaticTapCard(g, idx, visiblePrimary.length)).join("")}
+        ${visiblePrimary.map((g, idx) => renderStaticTapCard(g, idx, visiblePrimary.length, false)).join("")}
       </div>
       ${benchTap.length ? `
       <details class="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2 shadow-sm shadow-black/25">
-        <summary class="cursor-pointer text-xs font-semibold text-sky-300 select-none">🪑 Bench &amp; One-Off Cards (${benchTap.length} — Travel, FX, Reno &amp; Tax)</summary>
+        <summary class="cursor-pointer text-xs font-semibold text-sky-300 select-none">🪑 Bench &amp; One-Off Cards (${benchTap.length} — Pull out only when triggered)</summary>
         <div class="grid ${cardGridCols_(benchTap.length, 3)} gap-2.5 pt-2">
-          ${benchTap.map((g, idx) => renderStaticTapCard(g, idx, benchTap.length)).join("")}
+          ${benchTap.map((g, idx) => renderStaticTapCard(g, idx, benchTap.length, true)).join("")}
         </div>
       </details>` : ""}`;
   }
