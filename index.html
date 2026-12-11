@@ -195,7 +195,7 @@ let activeTab = "nw";           // "nw" | "exp" | "cards" | "travel" | "ins" | "
 let activeCardView = "tap";     // "tap" | "lab"
 let activeTapMode = "solo";     // "solo" | "joint"
 let cardPortfolioFilter = "ALL";// "ALL" | "ACTION" | "CORE" | "BENCH"
-let activePeriod = "ALL";       // "ALL" | "YYYY" | "YYYY-MM"
+let activePeriod = "AUTO";      // "AUTO" | "ALL" | "YYYY" | "YYYY-MM"
 let activePool = "ALL";         // "ALL" | "Joint" | owner pool
 let recurringChannelFilter = "ALL"; // "ALL" | "CC" | "NONCC"
 let activeInsOwner = "AUTO";    // "AUTO" | "ALL" (Couple) | individual owner
@@ -717,6 +717,20 @@ function activeMonths(wb) {
   return (wb.monthly || []).filter(m => m.net > 0).map(m => m.month);
 }
 
+function resolvePeriod_(wb) {
+  const months = activeMonths(wb);
+  const years = Array.from(new Set(months.map(m => m.slice(0, 4)))).sort().reverse();
+  const latestYear = years[0] || "ALL";
+  if (activePeriod === "AUTO") return latestYear;
+  if (activePeriod === "ALL") return "ALL";
+  if (years.includes(activePeriod) || months.includes(activePeriod)) return activePeriod;
+  return latestYear;
+}
+
+function isTravelCategory_(cat) {
+  return String(cat || "").trim() === "Travel & Holidays";
+}
+
 function insIndividualOwners(wb) {
   const isIndividual = s => s && !s.includes("&") && !s.includes("|") && s.toLowerCase() !== "joint" && s.toLowerCase() !== "household";
   return Array.from(new Set([
@@ -776,7 +790,7 @@ function filterInsDocsForScope_(wb, scope = selectedScope) {
 let activeSelectedTrip = "";
 function setScope_(scope) {
   selectedScope = scope;
-  activePeriod = "ALL";
+  activePeriod = "AUTO";
   activePool = "ALL";
   nwLiqFilter = "ALL";
   recurringChannelFilter = "ALL";
@@ -861,16 +875,25 @@ function renderHeaderControls(wb) {
   const sub = document.getElementById("subControls");
   if (activeTab === "exp") {
     const months = activeMonths(wb);
-    const years = Array.from(new Set(months.map(m => m.slice(0, 4))));
-    const mOpts = ["ALL", ...(years.length > 1 ? years : []), ...months];
+    const years = Array.from(new Set(months.map(m => m.slice(0, 4)))).sort().reverse();
+    const latestYear = years[0] || "";
+    const resolvedPeriod = resolvePeriod_(wb);
+    const periodOpts = [
+      ...years.map(y => {
+        const cnt = months.filter(m => m.startsWith(y)).length;
+        return { id: y, label: `${y === latestYear ? `${y} YTD` : y} (${cnt}m)` };
+      }),
+      ...[...months].reverse().map(m => ({ id: m, label: m })),
+      ...(years.length > 1 || !years.length ? [{ id: "ALL", label: months.length ? `All (${months.length}m)` : "All" }] : [])
+    ];
     const pools = ["ALL", ...Array.from(new Set((wb.transactions || []).filter(t => t.costType !== "Excluded").map(t => t.pool || "Primary")))];
     sub.innerHTML = `
       ${segmentedControl({
         ariaLabel: "Expense period",
         onClickFn: "setPeriod_",
-        active: activePeriod,
+        active: resolvedPeriod,
         className: "max-w-full overflow-x-auto",
-        options: mOpts.map(p => ({ id: p, label: p }))
+        options: periodOpts
       })}
       ${pools.length > 2 ? `
       <select aria-label="Filter by pool" onchange="activePool=this.value;renderApp()" class="min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200">
@@ -1112,7 +1135,7 @@ function computeCleanSpendSummary_(wb, { period = "ALL", pool = "ALL" } = {}) {
   const waivableFeesSum = waivableFeeTx.reduce((s, t) => s + Number(t.amount || 0), 0);
   const txClean = txPeriod.filter(t => !isAnnualFeePosting_(t));
 
-  let fix = 0, sub = 0, vari = 0, one = 0, cc = 0, noncc = 0;
+  let fix = 0, sub = 0, vari = 0, travel = 0, one = 0, cc = 0, noncc = 0;
   const catSpend = {};
   const annualCatMeta = {};
 
@@ -1128,7 +1151,8 @@ function computeCleanSpendSummary_(wb, { period = "ALL", pool = "ALL" } = {}) {
       return;
     }
 
-    if (t.costType === "Fixed") fix += amt;
+    if (isTravelCategory_(t.category)) travel += amt;
+    else if (t.costType === "Fixed") fix += amt;
     else if (t.costType === "Subscription") sub += amt;
     else if (t.costType === "Variable") vari += amt;
     else if (t.costType === "One-Off") one += amt;
@@ -1159,7 +1183,7 @@ function computeCleanSpendSummary_(wb, { period = "ALL", pool = "ALL" } = {}) {
     sub = Math.max(0, nonZeroMonthly.reduce((s, m) => s + Number(m.net || 0), 0) - fix - vari - one);
   }
 
-  const net = fix + sub + vari + one;
+  const net = fix + sub + vari + travel + one;
   const recurring = fix + sub + vari;
   return {
     hasData: hasTx || nonZeroMonthly.length > 0,
@@ -1175,6 +1199,7 @@ function computeCleanSpendSummary_(wb, { period = "ALL", pool = "ALL" } = {}) {
     fix,
     sub,
     vari,
+    travel,
     one,
     net,
     cc,
@@ -1184,6 +1209,8 @@ function computeCleanSpendSummary_(wb, { period = "ALL", pool = "ALL" } = {}) {
     subPerMo: sub / monthsCount,
     varPerMo: vari / monthsCount,
     recurringPerMo: recurring / monthsCount,
+    travelPerMo: travel / monthsCount,
+    onePerMo: one / monthsCount,
     catSpend
   };
 }
@@ -1349,7 +1376,7 @@ function renderSpendTrendSvg_(series, highlightMonth = "ALL") {
     const yVar = ySub - hVar;
     const isHl = highlightMonth === "ALL" || String(m.month).startsWith(highlightMonth);
     const op = isHl ? "0.92" : "0.4";
-    const tip = `${m.month}: Recurring ${fmt0(m.recTotal)} (Fixed ${fmt0(m.fix)}, Sub ${fmt0(m.sub)}, Var ${fmt0(m.vari)})${m.oneOff > 0 ? ` • One-Off ${fmt0(m.oneOff)}` : ""}`;
+    const tip = `${m.month}: Recurring ${fmt0(m.recTotal)} (Fixed ${fmt0(m.fix)}, Sub ${fmt0(m.sub)}, Var ${fmt0(m.vari)})${m.travel > 0 ? ` • Travel ${fmt0(m.travel)}` : ""}${m.oneOff > 0 ? ` • One-Off ${fmt0(m.oneOff)}` : ""}`;
     return `<g>
       <title>${escHtml_(tip)}</title>
       ${hFix > 0 ? `<rect x="${x}" y="${yFix}" width="${bw}" height="${hFix}" fill="#38bdf8" opacity="${op}" rx="${(hSub + hVar) > 0 ? 0 : 3}" />` : ""}
@@ -1904,7 +1931,8 @@ function collectNextActions_(wb) {
 /* TAB 2: Clean Personal / Household Expenses View */
 function renderExpensesTab(wb) {
   const allActive = activeMonths(wb);
-  const clean = computeCleanSpendSummary_(wb, { period: activePeriod, pool: activePool });
+  const resolvedPeriod = resolvePeriod_(wb);
+  const clean = computeCleanSpendSummary_(wb, { period: resolvedPeriod, pool: activePool });
 
   if (!clean.hasData) {
     return emptyState({
@@ -1916,9 +1944,14 @@ function renderExpensesTab(wb) {
 
   const {
     monthsCount, txAll, txClean, waivableFeesSum, waivableFeeTx,
-    annualCatMeta, annualFixedCount, fix, sub, vari, one, net, recurring,
-    fixPerMo, subPerMo, varPerMo, recurringPerMo, catSpend
+    annualCatMeta, annualFixedCount, fix, sub, vari, travel, one, net, recurring,
+    fixPerMo, subPerMo, varPerMo, recurringPerMo, travelPerMo, onePerMo, catSpend
   } = clean;
+
+  const isMulti = monthsCount > 1;
+  const periodTag = resolvedPeriod.length === 4
+    ? `${resolvedPeriod} YTD`
+    : (resolvedPeriod === "ALL" ? `${monthsCount}m` : resolvedPeriod);
 
   const valMap = parseValMap_(wb);
   const varCats = (wb.categories || []).filter(c => c.costType === "Variable");
@@ -1926,22 +1959,55 @@ function renderExpensesTab(wb) {
   const varBudgetMonthly = varCats.reduce((s, c) => s + c.target, 0) || 1980;
   const varBudget = varBudgetMonthly * monthsCount;
   const varRem = varBudget - vari;
+  const varRemPerMo = varBudgetMonthly - varPerMo;
 
   const catRowsAll = (wb.categories || []).map(c => {
     const amt = catSpend[c.category] || 0;
-    const tgt = c.costType === "One-Off" ? c.target : c.target * monthsCount;
+    const isTravel = isTravelCategory_(c.category);
+    const isAnnualBucket = c.costType === "One-Off" || isTravel;
+    const tgt = isAnnualBucket ? c.target : c.target * monthsCount;
+    const amtPerMo = amt / monthsCount;
     const vm = valMap.byCategory[c.category] || null;
     const annInfo = annualCatMeta[c.category] || null;
     let sig = "On Track";
     if (amt === 0) sig = "Idle";
-    else if (c.costType === "One-Off" && tgt > 0 && amt > tgt) sig = "Over Sinking Fund";
+    else if (isAnnualBucket && tgt > 0 && amt > tgt) sig = isTravel ? "Over Travel Budget" : "Over Annual Budget";
     else if ((c.costType === "Variable" || c.costType === "Subscription") && tgt > 0 && amt > tgt) sig = "Cut Lever (>Target)";
-    const isAlert = sig === "Cut Lever (>Target)" || sig === "Over Sinking Fund";
-    return { ...c, amt, tgt, sig, isAlert, overAmt: amt - tgt, vm, annInfo };
+    const isAlert = sig === "Cut Lever (>Target)" || sig === "Over Annual Budget" || sig === "Over Travel Budget";
+    return { ...c, isTravel, isAnnualBucket, amt, amtPerMo, tgt, sig, isAlert, overAmt: amt - tgt, overPerMo: amtPerMo - c.target, vm, annInfo };
   }).filter(c => c.amt > 0);
 
-  const recurringRows = catRowsAll.filter(c => c.costType !== "One-Off").sort((a, b) => b.amt - a.amt);
-  const oneOffRows = catRowsAll.filter(c => c.costType === "One-Off").sort((a, b) => b.amt - a.amt);
+  const shortCatHint_ = cat => {
+    const s = String(cat || "").trim();
+    if (/^Dining/i.test(s)) return "Dining";
+    if (/^Cafes/i.test(s)) return "Cafes";
+    if (/^Parents/i.test(s)) return "Parents";
+    if (/^Utilities/i.test(s)) return "Utilities";
+    if (/^Home, Appliances/i.test(s)) return "Home & Reno";
+    if (/^Grab\b/i.test(s)) return "Transport";
+    if (/^Personal Care/i.test(s)) return "Health";
+    if (/^Shopping/i.test(s)) return "Shopping";
+    if (/^Entertainment/i.test(s)) return "Entertainment";
+    if (/^Travel/i.test(s)) return "Travel";
+    if (/^One-Off$/i.test(s)) return "Gifts & Medical";
+    return s;
+  };
+  const topCatHint_ = (rows, fallback, limit = 3) => {
+    const names = [];
+    rows.forEach(r => {
+      const h = shortCatHint_(r.category);
+      if (h && !names.includes(h)) names.push(h);
+    });
+    return names.length ? names.slice(0, limit).join(", ") : fallback;
+  };
+
+  const recurringRows = catRowsAll.filter(c => !c.isAnnualBucket).sort((a, b) => b.amt - a.amt);
+  const travelRows = catRowsAll.filter(c => c.isTravel).sort((a, b) => b.amt - a.amt);
+  const oneOffRows = catRowsAll.filter(c => c.costType === "One-Off" && !c.isTravel).sort((a, b) => b.amt - a.amt);
+  const fixedHint = topCatHint_(recurringRows.filter(c => c.costType === "Fixed"), "Tax, Utilities, Parents, Ins", 4);
+  const varHint = topCatHint_(recurringRows.filter(c => c.costType === "Variable"), "Dining, Groceries, Transport", 3);
+  const oneOffHint = topCatHint_(oneOffRows, "Home & Reno, Gifts, Medical", 3);
+
   const topWatch = recurringRows
     .filter(c => c.sig === "Cut Lever (>Target)")
     .sort((a, b) => {
@@ -1961,7 +2027,7 @@ function renderExpensesTab(wb) {
   if (trendMonths.length) {
     trendSeries = trendMonths.map(m => {
       const ms = computeCleanSpendSummary_(wb, { period: m, pool: activePool });
-      return { month: m, fix: ms.fix, sub: ms.sub, vari: ms.vari, recTotal: ms.recurring, oneOff: ms.one };
+      return { month: m, fix: ms.fix, sub: ms.sub, vari: ms.vari, recTotal: ms.recurring, travel: ms.travel, oneOff: ms.one };
     });
   } else {
     trendSeries = (wb.monthly || []).filter(m => Number(m.net || 0) > 0).slice(-6).map(m => {
@@ -1969,7 +2035,7 @@ function renderExpensesTab(wb) {
       const v = Number(m.variable || 0);
       const o = Number(m.oneOff || 0);
       const s = Math.max(0, Number(m.net || 0) - f - v - o);
-      return { month: m.month, fix: f, sub: s, vari: v, recTotal: f + s + v, oneOff: o };
+      return { month: m.month, fix: f, sub: s, vari: v, recTotal: f + s + v, travel: 0, oneOff: o };
     });
   }
   const firstTrend = trendSeries[0];
@@ -1998,7 +2064,7 @@ function renderExpensesTab(wb) {
   });
   const topHabits = Object.values(habitMap).sort((a, b) => b.total - a.total).slice(0, 6);
 
-  const renderCatSection = (title, subtitle, rows) => `
+  const renderCatSection = (title, subtitle, rows, { annualMode = false } = {}) => `
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
       <div class="flex flex-wrap justify-between items-baseline gap-1 mb-3">
         <h2 class="text-sm font-semibold text-slate-100">${title}</h2>
@@ -2012,23 +2078,30 @@ function renderExpensesTab(wb) {
           const overTarget = c.tgt > 0 && rawPct > 100;
           const catAttr = escHtml_(c.category);
           const paceNote = c.tgt > 0 ? `<span class="${overTarget ? "text-rose-300 font-semibold" : "text-slate-400"}">${Math.round(rawPct)}%</span>` : "";
+          const targetLabel = annualMode
+            ? (isMulti && c.target > 0 ? `${fmt0(c.target / 12)}/mo (${fmt0(c.target)}/yr)` : `${fmt0(c.target)}/yr`)
+            : (isMulti ? `${fmt0(c.target)}/mo` : fmt0(c.target));
+          const typeLabel = c.isTravel ? "Travel" : c.costType;
           return `
             <div role="button" tabindex="0" onclick="drillCategory_(this.dataset.cat)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" data-cat="${catAttr}" class="cursor-pointer fc-surface-2 hover:bg-slate-800/80 border border-slate-800 hover:border-sky-500/40 rounded-lg p-3 space-y-2 transition">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
                   <div class="text-xs font-semibold text-slate-100 break-words">${catAttr} <span class="text-sky-400">→</span></div>
-                  <div class="text-xs text-slate-400 tabular-nums">${c.costType} • Target ${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)} ${paceNote ? `• ${paceNote}` : ""}</div>
+                  <div class="text-xs text-slate-400 tabular-nums">${typeLabel} • ${annualMode ? "Budget" : "Target"} ${targetLabel} ${paceNote ? `• ${paceNote}` : ""}</div>
                   ${c.annInfo ? `<div class="text-xs text-sky-300 tabular-nums">Annual ÷12 (${fmt0(c.annInfo.rawTotal)}/yr billed)</div>` : ""}
                   <div class="flex flex-wrap items-center gap-1 mt-1">
                     ${c.vm ? valTierBadge_(c.vm.tier, c.vm.note) : ""}
                   </div>
                 </div>
                 <div class="text-right shrink-0">
-                  <div class="text-xs font-bold tabular-nums text-slate-100">${fmt(c.amt)}</div>
+                  ${isMulti
+                    ? `<div class="text-xs font-bold tabular-nums text-slate-100">${fmt0(c.amtPerMo)}<span class="font-normal text-slate-400">/mo</span></div>
+                       <div class="text-[11px] tabular-nums text-slate-400">${fmt0(c.amt)} ${escHtml_(periodTag)}</div>`
+                    : `<div class="text-xs font-bold tabular-nums text-slate-100">${fmt(c.amt)}</div>`}
                   <div class="mt-0.5">${statusBadge(c.sig)}</div>
                 </div>
               </div>
-              ${progressBar({ pct, tone: c.isAlert ? "bad" : "info", height: "h-1.5" })}
+              ${progressBar({ pct, tone: c.isAlert ? "bad" : (annualMode ? "warn" : "info"), height: "h-1.5" })}
             </div>`;
         }).join("") || `<div class="py-4 text-center text-xs text-slate-400">No expenses recorded in this period.</div>`}
       </div>
@@ -2039,9 +2112,9 @@ function renderExpensesTab(wb) {
             <tr class="border-b border-slate-800 text-slate-400 uppercase tracking-wider">
               <th class="text-left py-2 pr-2">Type</th>
               <th class="text-left py-2 pr-2">Category</th>
-              <th class="text-right py-2 px-2">Spend</th>
-              <th class="text-right py-2 px-2">Target / Fund</th>
-              <th class="text-left py-2 px-3 w-40">Pace</th>
+              <th class="text-right py-2 px-2">${isMulti ? "Spend / Mo" : "Spend"}</th>
+              <th class="text-right py-2 px-2">${annualMode ? "Annual Budget" : (isMulti ? "Target / Mo" : "Target")}</th>
+              <th class="text-left py-2 px-3 w-40">${annualMode ? (isMulti ? "YTD Used" : "Used") : "Pace"}</th>
               <th class="text-left py-2 pl-2">Signal</th>
             </tr>
           </thead>
@@ -2051,9 +2124,10 @@ function renderExpensesTab(wb) {
               const pct = Math.min(100, rawPct);
               const overTarget = c.tgt > 0 && rawPct > 100;
               const catAttr = escHtml_(c.category);
+              const typeLabel = c.isTravel ? "Travel" : c.costType;
               return `
                 <tr role="button" tabindex="0" onclick="drillCategory_(this.dataset.cat)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" data-cat="${catAttr}" title="Click to view transactions sorted by largest" class="cursor-pointer border-b border-slate-800/70 hover:bg-slate-800/50 transition">
-                  <td class="py-2.5 pr-2 text-slate-300 font-medium whitespace-nowrap">${c.costType}</td>
+                  <td class="py-2.5 pr-2 text-slate-300 font-medium whitespace-nowrap">${typeLabel}</td>
                   <td class="py-2.5 pr-2">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="font-medium text-slate-100">${catAttr} <span class="text-sky-400">→</span></span>
@@ -2061,12 +2135,23 @@ function renderExpensesTab(wb) {
                     </div>
                     ${c.annInfo ? `<div class="text-xs text-sky-300 tabular-nums">Annualized ÷12 (billed ${fmt0(c.annInfo.rawTotal)}/yr)</div>` : ""}
                   </td>
-                  <td class="py-2.5 px-2 text-right font-semibold tabular-nums whitespace-nowrap">${fmt(c.amt)}</td>
-                  <td class="py-2.5 px-2 text-right text-slate-400 tabular-nums whitespace-nowrap">${c.costType === "One-Off" ? fmt0(c.tgt) + "/yr" : fmt0(c.tgt)}</td>
+                  <td class="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">
+                    ${isMulti
+                      ? `<div class="font-semibold text-slate-100">${fmt0(c.amtPerMo)}<span class="font-normal text-slate-400">/mo</span></div>
+                         <div class="text-[11px] text-slate-400">${fmt0(c.amt)} ${escHtml_(periodTag)}</div>`
+                      : `<div class="font-semibold text-slate-100">${fmt(c.amt)}</div>`}
+                  </td>
+                  <td class="py-2.5 px-2 text-right text-slate-400 tabular-nums whitespace-nowrap">
+                    ${annualMode
+                      ? (isMulti && c.target > 0
+                          ? `<div>${fmt0(c.target / 12)}/mo</div><div class="text-[11px] text-slate-500">${fmt0(c.target)}/yr</div>`
+                          : `${fmt0(c.target)}/yr`)
+                      : (isMulti ? `${fmt0(c.target)}/mo` : fmt0(c.target))}
+                  </td>
                   <td class="py-2.5 px-3">
                     ${progressBar({
                       pct,
-                      tone: c.isAlert ? "bad" : "info",
+                      tone: c.isAlert ? "bad" : (annualMode ? "warn" : "info"),
                       height: "h-2",
                       labelRight: c.tgt > 0 ? `<span class="${overTarget ? "text-rose-300 font-semibold" : "text-slate-400"}">${Math.round(rawPct)}%</span>` : ""
                     })}
@@ -2080,31 +2165,55 @@ function renderExpensesTab(wb) {
     </div>`;
 
   return `
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
       ${kpi({
-        label: "Recurring Burn / Mo",
-        value: `${fmt0(recurringPerMo)}<span class="text-xs font-normal text-slate-400">/mo</span>`,
-        sub: `Fixed ${fmt0(fixPerMo)} + Sub ${fmt0(subPerMo)} + Var ${fmt0(varPerMo)}${annualFixedCount > 0 ? " (annual ÷12)" : ""}`,
+        label: "Recurring Spend",
+        value: isMulti
+          ? `${fmt0(recurringPerMo)}<span class="text-xs font-normal text-slate-400">/mo</span>`
+          : fmt0(recurring),
+        sub: isMulti
+          ? `${fmt0(recurring)} ${escHtml_(periodTag)} • Fixed + Subs + Variable${annualFixedCount > 0 ? " (annual ÷12)" : ""}`
+          : `Fixed ${fmt0(fix)} + Sub ${fmt0(sub)} + Var ${fmt0(vari)}${annualFixedCount > 0 ? " (annual ÷12)" : ""}`,
         tone: "good"
       })}
       ${kpi({
-        label: "Fixed Baseline",
-        value: fmt(fix),
-        sub: `${fmt0(fixPerMo)}/mo • Tax, Utilities, Parents, Ins`,
+        label: "Fixed Spend",
+        value: isMulti
+          ? `${fmt0(fixPerMo)}<span class="text-xs font-normal text-slate-400">/mo</span>`
+          : fmt0(fix),
+        sub: isMulti
+          ? `${fmt0(fix)} ${escHtml_(periodTag)} • ${escHtml_(fixedHint)}`
+          : escHtml_(fixedHint),
         tone: "info"
       })}
       ${kpi({
-        label: "Variable (Usage)",
-        value: fmt(vari),
-        sub: `<span class="${varRem >= 0 ? "text-emerald-300" : "text-rose-300"}">Budget ${fmt0(varBudget)} (${varRem >= 0 ? fmt0(varRem) + " left" : fmt0(Math.abs(varRem)) + " over"})</span>`,
+        label: "Variable Spend",
+        value: isMulti
+          ? `${fmt0(varPerMo)}<span class="text-xs font-normal text-slate-400">/mo</span>`
+          : fmt0(vari),
+        sub: isMulti
+          ? `<span class="${varRemPerMo >= 0 ? "text-emerald-300" : "text-rose-300"}">${varRemPerMo >= 0 ? `${fmt0(varRemPerMo)}/mo under` : `${fmt0(Math.abs(varRemPerMo))}/mo over`} ${fmt0(varBudgetMonthly)} target</span><div class="text-slate-400 mt-0.5">${fmt0(vari)} ${escHtml_(periodTag)} • ${escHtml_(varHint)}</div>`
+          : `<span class="${varRem >= 0 ? "text-emerald-300" : "text-rose-300"}">${varRem >= 0 ? `${fmt0(varRem)} under` : `${fmt0(Math.abs(varRem))} over`} ${fmt0(varBudgetMonthly)} target</span><div class="text-slate-400 mt-0.5">${escHtml_(varHint)}</div>`,
         tone: "violet"
       })}
       ${kpi({
-        label: "One-Off &amp; Sinking",
-        value: fmt(one),
-        sub: waivableFeesSum > 0
-          ? `Excl. from burn • Excl. ${fmt0(waivableFeesSum)} waivable card fees`
-          : `Excl. from burn • Net ${fmt0(net)} across ${monthsCount}m`,
+        label: "Travel",
+        value: isMulti
+          ? `${fmt0(travelPerMo)}<span class="text-xs font-normal text-slate-400">/mo</span>`
+          : fmt0(travel),
+        sub: isMulti
+          ? `${fmt0(travel)} ${escHtml_(periodTag)} • Flights, Hotels, Trips`
+          : `${escHtml_(periodTag)} • Flights, Hotels, Trips`,
+        tone: "info"
+      })}
+      ${kpi({
+        label: "One-Off",
+        value: isMulti
+          ? `${fmt0(onePerMo)}<span class="text-xs font-normal text-slate-400">/mo</span>`
+          : fmt0(one),
+        sub: isMulti
+          ? `${fmt0(one)} ${escHtml_(periodTag)} • ${escHtml_(oneOffHint)}${waivableFeesSum > 0 ? ` (excl. ${fmt0(waivableFeesSum)} fees)` : ""}`
+          : `${escHtml_(oneOffHint)}${waivableFeesSum > 0 ? ` • Excl. ${fmt0(waivableFeesSum)} fees` : ""}`,
         tone: "warn"
       })}
     </div>
@@ -2112,26 +2221,28 @@ function renderExpensesTab(wb) {
     ${waivableFeesSum > 0 ? alertBanner({
       tone: "info",
       title: `Card Annual Fees Excluded From Spend (<span class="tabular-nums">${fmt(waivableFeesSum)}</span> across ${waivableFeeTx.length} posting${waivableFeeTx.length > 1 ? "s" : ""})`,
-      body: "Annual fee &amp; GST postings are stripped from One-Off and category budgets so sinking funds stay accurate.",
+      body: "Annual fee &amp; GST postings are stripped from One-Off and category budgets so annual budgets stay accurate.",
       actionHtml: `<button type="button" onclick="goToNextAction_('cards','lab')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-semibold whitespace-nowrap transition">Waive in Card Lab →</button>`
     }) : ""}
 
     ${topWatch ? alertBanner({
       tone: "bad",
       title: `Watch First: ${escHtml_(topWatch.category)}`,
-      body: `<span class="tabular-nums">${fmt0(topWatch.overAmt)} above target (${fmt0(topWatch.amt / monthsCount)}/mo vs ${fmt0(topWatch.target)}/mo target).</span>${topWatch.vm?.note ? ` ${escHtml_(topWatch.vm.note)}` : ""}`,
+      body: `<span class="tabular-nums">${isMulti
+        ? `${fmt0(topWatch.overPerMo)}/mo above target (${fmt0(topWatch.amtPerMo)}/mo vs ${fmt0(topWatch.target)}/mo target • ${fmt0(topWatch.overAmt)} over ${monthsCount}m).`
+        : `${fmt0(topWatch.overAmt)} above target (${fmt0(topWatch.amt)} vs ${fmt0(topWatch.target)} target).`}</span>${topWatch.vm?.note ? ` ${escHtml_(topWatch.vm.note)}` : ""}`,
       actionHtml: `<button type="button" onclick="drillCategory_(this.dataset.cat)" data-cat="${escHtml_(topWatch.category)}" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white font-semibold whitespace-nowrap transition">Inspect Largest →</button>`
     }) : alertBanner({
       tone: "good",
       title: "Pacing on track",
-      body: `All active Variable &amp; Subscription categories are pacing within target for ${activePeriod === "ALL" ? `${monthsCount} active months` : activePeriod}.`
+      body: `All active Variable &amp; Subscription categories are pacing within target for ${escHtml_(periodTag)}.`
     })}
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
       <div class="${trendSeries.length ? "lg:col-span-7" : "lg:col-span-12"} bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
         <div class="flex flex-wrap justify-between items-center gap-2">
-          <h2 class="text-sm font-semibold text-slate-100">Recurring Mix: Fixed, Subscriptions &amp; Variable (Excl. One-Offs)</h2>
-          <span class="text-xs text-slate-400 tabular-nums">One-Offs (${fmt0(one)}) separated below</span>
+          <h2 class="text-sm font-semibold text-slate-100">Recurring Spend Mix${isMulti ? " (/mo)" : ""}: Fixed, Subs &amp; Variable</h2>
+          <span class="text-xs text-slate-400 tabular-nums">Travel (${isMulti ? `${fmt0(travelPerMo)}/mo` : fmt0(travel)}) &amp; One-Off (${isMulti ? `${fmt0(onePerMo)}/mo` : fmt0(one)}) below</span>
         </div>
         ${progressBar({
           height: "h-3",
@@ -2142,10 +2253,9 @@ function renderExpensesTab(wb) {
           ]
         })}
         <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400 tabular-nums">
-          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-sky-400 mr-1.5"></span>Fixed: <strong class="text-slate-100">${fmt(fix)} (${rfPct}%)</strong></span>
-          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-teal-400 mr-1.5"></span>Subscriptions: <strong class="text-slate-100">${fmt(sub)} (${rsPct}%)</strong></span>
-          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 mr-1.5"></span>Variable: <strong class="text-slate-100">${fmt(vari)} (${rvPct}%)</strong></span>
-          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1.5"></span>One-Offs: <strong class="text-slate-100">${fmt(one)}</strong></span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-sky-400 mr-1.5"></span>Fixed: <strong class="text-slate-100">${isMulti ? `${fmt0(fixPerMo)}/mo` : fmt(fix)} (${rfPct}%)</strong></span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-teal-400 mr-1.5"></span>Subs: <strong class="text-slate-100">${isMulti ? `${fmt0(subPerMo)}/mo` : fmt(sub)} (${rsPct}%)</strong></span>
+          <span><span class="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 mr-1.5"></span>Variable: <strong class="text-slate-100">${isMulti ? `${fmt0(varPerMo)}/mo` : fmt(vari)} (${rvPct}%)</strong></span>
         </div>
         ${topHabits.length ? `
         <div class="pt-2 border-t border-slate-800/80 space-y-2">
@@ -2162,8 +2272,10 @@ function renderExpensesTab(wb) {
                   ${h.vm ? `<div>${valTierBadge_(h.vm.tier, h.vm.note)}</div>` : ""}
                 </div>
                 <div class="text-right shrink-0 tabular-nums">
-                  <div class="font-bold text-slate-100">${fmt0(h.total / monthsCount)}<span class="text-xs font-normal text-slate-400">/mo</span></div>
-                  <div class="text-xs text-slate-400">${fmt0(h.total)}</div>
+                  ${isMulti
+                    ? `<div class="font-bold text-slate-100">${fmt0(h.total / monthsCount)}<span class="text-xs font-normal text-slate-400">/mo</span></div>
+                       <div class="text-xs text-slate-400">${fmt0(h.total)} ${escHtml_(periodTag)}</div>`
+                    : `<div class="font-bold text-slate-100">${fmt0(h.total)}</div>`}
                 </div>
               </div>`).join("")}
           </div>
@@ -2176,7 +2288,7 @@ function renderExpensesTab(wb) {
           <h2 class="text-sm font-semibold text-slate-100">${trendSeries.length}-Month Recurring Trend</h2>
           ${varDeltaPct !== null ? statusBadge(`Var ${varDeltaPct >= 0 ? "+" : ""}${varDeltaPct.toFixed(0)}% (${firstTrend.month.slice(5)}→${lastTrend.month.slice(5)})`, varDeltaPct <= 0 ? "good" : "warn") : ""}
         </div>
-        ${renderSpendTrendSvg_(trendSeries, activePeriod)}
+        ${renderSpendTrendSvg_(trendSeries, resolvedPeriod)}
         <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400 tabular-nums">
           <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400 mr-1"></span>Fixed</span>
           <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-teal-400 mr-1"></span>Sub</span>
@@ -2186,7 +2298,7 @@ function renderExpensesTab(wb) {
       </div>` : ""}
     </div>
 
-    ${renderCatSection("Recurring Spend (Fixed, Subscription &amp; Variable)", `All ${varCatCount} Variable targets sum to ${fmt0(varBudgetMonthly)}/mo`, recurringRows)}
+    ${renderCatSection("Recurring Spend (Fixed, Subs &amp; Variable)", `All ${varCatCount} Variable targets sum to ${fmt0(varBudgetMonthly)}/mo`, recurringRows)}
     ${(() => {
       const { bills: recBillsAll, totalSyncedMonths: recSyncedMonths } = extractRecurringBills_(wb, activePool);
       if (!recBillsAll.length) return "";
@@ -2277,8 +2389,9 @@ function renderExpensesTab(wb) {
         </div>
       </div>`;
     })()}
-    ${oneOffRows.length ? renderCatSection("One-Off &amp; Annual Sinking Funds", "Tracked against full-year funds (separate from monthly burn)", oneOffRows) : ""}
+    ${travelRows.length ? renderCatSection("✈️ Travel", isMulti ? `${periodTag} avg vs annual travel budget` : `${periodTag} vs annual travel budget`, travelRows, { annualMode: true }) : ""}
     ${renderTravelTripsSection_(txClean)}
+    ${oneOffRows.length ? renderCatSection("One-Off", isMulti ? `${periodTag} avg vs annual budget (excl. Travel)` : `${periodTag} vs annual budget (excl. Travel)`, oneOffRows, { annualMode: true }) : ""}
 
     ${(() => {
       const isUnk = t => t.subHabit === "General Spend" || t.subHabit === "Large Uncategorized" || t.subHabit === "High-Spend Review";
