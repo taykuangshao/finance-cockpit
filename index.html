@@ -191,7 +191,7 @@ const LS_CACHE  = "fc_cached_payload_v1";
 
 let PAYLOAD = null;
 let selectedScope = "personal"; // "personal" | "household"
-let activeTab = "nw";           // "nw" | "exp" | "cards" | "travel" | "ins" | "docs"
+let activeTab = "nw";           // "nw" | "inv" | "exp" | "cards" | "travel" | "ins" | "docs"
 let activeCardView = "tap";     // "tap" | "lab"
 let activeTapMode = "solo";     // "solo" | "joint"
 let cardPortfolioFilter = "ALL";// "ALL" | "ACTION" | "CORE" | "BENCH"
@@ -200,6 +200,8 @@ let activePool = "ALL";         // "ALL" | "Joint" | owner pool
 let recurringChannelFilter = "ALL"; // "ALL" | "CC" | "NONCC"
 let activeInsOwner = "AUTO";    // "AUTO" | "ALL" (Couple) | individual owner
 let insPortableOnly = false;    // false = Active Today (Personal + Work), true = Portable Only
+let activeInvCategory = "ALL";  // "ALL" | "core" | "employer" | "pick" | "action"
+let activeInvWrapper = "ALL";   // "ALL" | "IBKR" | "SRS"
 
 const fmt = v => `${Number(v || 0) < 0 ? "-" : ""}S$${Math.abs(Number(v || 0)).toLocaleString("en-SG", {minimumFractionDigits:2, maximumFractionDigits:2})}`;
 const fmt0 = v => `${Number(v || 0) < 0 ? "-" : ""}S$${Math.abs(Number(v || 0)).toLocaleString("en-SG", {maximumFractionDigits:0})}`;
@@ -850,8 +852,13 @@ function renderHeaderControls(wb) {
     .reduce((sum, d) => sum + d.badge, 0);
   const totalMissingDocs = missingStmtsCount + missingInsDocsCount;
 
+  const invActionCount = (wb.cardRules || [])
+    .filter(r => r.shortName === "__INVTHESIS__" && String(r.bonusRate || "").trim().toLowerCase() === "exit")
+    .length;
+
   const tabs = [
     { id: "nw",     icon: "📊", short: "Wealth", full: "Wealth" },
+    { id: "inv",    icon: "📈", short: "Invest", full: `Investments${invActionCount > 0 ? ` (${invActionCount})` : ""}`, badgeCount: invActionCount },
     { id: "exp",    icon: "🏠", short: "Spend",  full: "Expenses" },
     { id: "cards",  icon: "💳", short: "Cards",  full: "Cards" },
     { id: "travel", icon: "✈️", short: "Travel", full: "Travel" },
@@ -6378,12 +6385,599 @@ function rasterizeAppleTouchIcon_() {
   } catch (_) {}
 }
 
+function setInvCategory_(cat) { activeInvCategory = cat; renderApp(); }
+function setInvWrapper_(w) { activeInvWrapper = w; renderApp(); }
+
+/* 7. Investments Tab (Holdings, Theses, Index/SRS Optimizer, Guardrails, Scorecard & Rulebook) */
+function renderInvestmentsTab(wb) {
+  const rules = (wb && wb.cardRules) || [];
+  const profRow = rules.find(r => r.shortName === "__INVPROF__") || null;
+
+  const prof = {
+    benchmark: profRow ? String(profRow.fullName || "FWRA") : "FWRA",
+    positionsAsOf: profRow ? String(profRow.bank || "") : "",
+    lastReviewed: profRow ? String(profRow.last4 || "") : "",
+    exemptTickers: profRow ? String(profRow.rewardType || "").split("|").map(s => s.trim().toUpperCase()).filter(Boolean) : [],
+    pickHardCapPct: profRow ? (Number(profRow.minSpend) || 15) : 15,
+    pickStartPct: profRow ? (Number(profRow.cap) || 5) : 5,
+    usEstateThresholdUsd: profRow ? (Number(profRow.annualFee) || 60000) : 60000,
+    employerCapPct: profRow ? (parseFloat(String(profRow.deadline || "25")) || 25) : 25,
+    employerPolicy: profRow ? String(profRow.verdict || "") : ""
+  };
+
+  const thesesMap = {};
+  const thesesList = rules.filter(r => r.shortName === "__INVTHESIS__").map(r => {
+    const [domicile = "", currency = "USD"] = String(r.rewardType || "").split("|");
+    const [whyOwn = "", kpisRaw = "", sellTrigger = "", lastReviewed = ""] = String(r.rule || "").split("||");
+    const item = {
+      ticker: String(r.fullName || "").trim(),
+      name: String(r.bank || "").trim(),
+      category: String(r.last4 || "pick").trim().toLowerCase(),
+      domicile: domicile.trim(),
+      currency: currency.trim() || "USD",
+      status: String(r.bonusRate || "Watch").trim(),
+      deadline: String(r.deadline || "").trim(),
+      horizon: String(r.verdict || "").trim(),
+      whyOwn: whyOwn.trim(),
+      kpis: kpisRaw ? kpisRaw.split(";").map(s => s.trim()).filter(Boolean) : [],
+      sellTrigger: sellTrigger.trim(),
+      lastReviewed: lastReviewed.trim()
+    };
+    if (item.ticker) thesesMap[item.ticker.toUpperCase()] = item;
+    return item;
+  });
+
+  const holdings = rules.filter(r => r.shortName === "__INVHOLD__").map(r => {
+    const [category = "pick", domicile = "", currency = "USD"] = String(r.rewardType || "").split("|");
+    const [qtyStr = "0", costStr = "0", closeStr = "0", fxStr = "1"] = String(r.bonusRate || "").split("|");
+    const [wtStr = "0", pnlPctStr = "0"] = String(r.deadline || "").split("|");
+    const [divStr = "0", realStr = "0", totPnlStr = "0"] = String(r.verdict || "").split("|");
+    const ticker = String(r.fullName || "").trim();
+    const thesis = thesesMap[ticker.toUpperCase()] || null;
+    const fx = Number(fxStr) || 1;
+    const valueSgd = Number(r.minSpend) || 0;
+    return {
+      ticker,
+      name: String(r.bank || "").trim(),
+      account: String(r.last4 || "").trim(),
+      category: (category || (thesis && thesis.category) || "pick").trim().toLowerCase(),
+      domicile: (domicile || (thesis && thesis.domicile) || "").trim().toUpperCase(),
+      currency: (currency || (thesis && thesis.currency) || "USD").trim().toUpperCase(),
+      qty: Number(qtyStr) || 0,
+      costPrice: Number(costStr) || 0,
+      closePrice: Number(closeStr) || 0,
+      fx,
+      valueSgd,
+      costBasisSgd: Number(r.cap) || 0,
+      unrealizedPnlSgd: Number(r.annualFee) || 0,
+      weightPct: Number(wtStr) || 0,
+      unrealizedPnlPct: Number(pnlPctStr) || 0,
+      netDivSgd: Number(divStr) || 0,
+      realizedPnlSgd: Number(realStr) || 0,
+      totalPnlSgd: Number(totPnlStr) || 0,
+      valueUsdApprox: currency.trim().toUpperCase() === "USD" && fx > 0 ? (valueSgd / fx) : 0,
+      thesis
+    };
+  }).sort((a, b) => b.valueSgd - a.valueSgd);
+
+  const indexOptions = rules.filter(r => r.shortName === "__INVINDEX__").map(r => {
+    const [domicile = "", currency = ""] = String(r.rewardType || "").split("|");
+    return {
+      ticker: String(r.fullName || "").trim(),
+      name: String(r.bank || "").trim(),
+      wrapper: String(r.last4 || "").trim(),
+      domicile: domicile.trim(),
+      currency: currency.trim(),
+      status: String(r.bonusRate || "").trim(),
+      terPct: Number(r.minSpend) || 0,
+      platformFeePct: Number(r.cap) || 0,
+      dwtDragPct: Number(r.annualFee) || 0,
+      allInDragPct: parseFloat(String(r.deadline || "0")) || 0,
+      coverage: String(r.verdict || "").trim(),
+      verdict: String(r.rule || "").trim()
+    };
+  });
+
+  const rulebook = rules.filter(r => r.shortName === "__INVRULE__").map(r => ({
+    id: String(r.fullName || "").trim(),
+    origin: String(r.bank || "").trim(),
+    rule: String(r.verdict || "").trim(),
+    why: String(r.rule || "").trim()
+  }));
+
+  const scorecard = rules.filter(r => r.shortName === "__INVSCORE__").map(r => ({
+    ticker: String(r.fullName || "").trim(),
+    verdict: String(r.bank || "").trim(),
+    confidence: String(r.last4 || "").trim(),
+    currency: String(r.rewardType || "USD").trim(),
+    date: String(r.bonusRate || r.deadline || "").trim(),
+    priceAtVerdict: Number(r.minSpend) || 0,
+    benchAtVerdict: Number(r.cap) || 0,
+    reason: String(r.verdict || "").trim(),
+    flipCondition: String(r.rule || "").trim()
+  }));
+
+  if (!holdings.length && !indexOptions.length && !thesesList.length) {
+    return sectionCard({
+      title: "📈 Investment Portfolio & Index Optimizer",
+      subtitle: "No investment holdings synced for this workbook scope yet.",
+      bodyHtml: `
+        <div class="rounded-xl bg-slate-950/60 border border-slate-800 p-5 text-center space-y-3">
+          <p class="text-xs text-slate-300 leading-relaxed max-w-md mx-auto">
+            Investment positions, written theses, and index wrapper comparisons are tracked on the Personal scope.
+          </p>
+          ${selectedScope !== "personal" ? `
+          <button type="button" onclick="setScope_('personal')" class="min-h-[44px] px-4 py-2 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold transition">
+            Switch to Personal Scope
+          </button>` : `
+          <p class="text-[11px] text-slate-400">Run your monthly investment sync to populate Holdings and Theses.</p>`}
+        </div>`
+    });
+  }
+
+  // Portfolio totals & category splits
+  const totalVal = holdings.reduce((s, h) => s + h.valueSgd, 0);
+  const totalCost = holdings.reduce((s, h) => s + h.costBasisSgd, 0);
+  const totalUnreal = holdings.reduce((s, h) => s + h.unrealizedPnlSgd, 0);
+  const totalUnrealPct = totalCost > 0 ? (totalUnreal / totalCost) * 100 : 0;
+
+  const coreHoldings = holdings.filter(h => h.category === "core");
+  const coreIbkrVal = coreHoldings.filter(h => !h.account.toUpperCase().includes("SRS")).reduce((s, h) => s + h.valueSgd, 0);
+  const coreSrsVal = coreHoldings.filter(h => h.account.toUpperCase().includes("SRS")).reduce((s, h) => s + h.valueSgd, 0);
+  const coreTotalVal = coreIbkrVal + coreSrsVal;
+  const employerHoldings = holdings.filter(h => h.category === "employer");
+  const employerVal = employerHoldings.reduce((s, h) => s + h.valueSgd, 0);
+  const pickHoldings = holdings.filter(h => h.category === "pick");
+  const pickVal = pickHoldings.reduce((s, h) => s + h.valueSgd, 0);
+
+  const corePct = totalVal > 0 ? (coreTotalVal / totalVal) * 100 : 0;
+  const employerPct = totalVal > 0 ? (employerVal / totalVal) * 100 : 0;
+  const pickPct = totalVal > 0 ? (pickVal / totalVal) * 100 : 0;
+
+  // Liquid Equities (excluding SRS locked wrapper) for employer cap comparison
+  const liquidEquitiesVal = Math.max(0, totalVal - coreSrsVal);
+  const employerLiquidPct = liquidEquitiesVal > 0 ? (employerVal / liquidEquitiesVal) * 100 : 0;
+
+  // Largest non-employer pick
+  const largestPick = pickHoldings.length ? pickHoldings[0] : null;
+  const largestPickPct = largestPick && totalVal > 0 ? (largestPick.valueSgd / totalVal) * 100 : 0;
+
+  // US-Situs estate-tax exposure (strictly domicile === "US")
+  const usSitusHoldings = holdings.filter(h => h.domicile === "US");
+  const usSitusUsd = usSitusHoldings.reduce((s, h) => s + h.valueUsdApprox, 0);
+  const usSitusSgd = usSitusHoldings.reduce((s, h) => s + h.valueSgd, 0);
+  const usEstateOver = usSitusUsd > prof.usEstateThresholdUsd;
+
+  // Weighted all-in drag across held Core Index funds
+  const idxByTicker = {};
+  indexOptions.forEach(o => { idxByTicker[o.ticker.toUpperCase()] = o; });
+  let coreWeightedDragNum = 0;
+  let coreWeightedTerNum = 0;
+  let coreMatchedVal = 0;
+  coreHoldings.forEach(h => {
+    const m = idxByTicker[h.ticker.toUpperCase()];
+    if (m && h.valueSgd > 0) {
+      coreWeightedDragNum += h.valueSgd * m.allInDragPct;
+      coreWeightedTerNum += h.valueSgd * m.terPct;
+      coreMatchedVal += h.valueSgd;
+    }
+  });
+  const weightedCoreDrag = coreMatchedVal > 0 ? (coreWeightedDragNum / coreMatchedVal) : 0;
+  const weightedCoreTer = coreMatchedVal > 0 ? (coreWeightedTerNum / coreMatchedVal) : 0;
+
+  // Actionable alerts strip
+  const alerts = [];
+  const exitHoldings = holdings.filter(h => h.thesis && h.thesis.status.toLowerCase() === "exit");
+  exitHoldings.forEach(h => {
+    alerts.push({
+      tone: "bad",
+      title: `Exit Triggered: ${h.ticker} (${fmt0(h.valueSgd)})`,
+      detail: h.thesis.sellTrigger || h.thesis.whyOwn || "Marked for exit into core index."
+    });
+  });
+  if (employerVal > 0 && employerLiquidPct > prof.employerCapPct) {
+    alerts.push({
+      tone: "warn",
+      title: `Employer Concentration: ${employerLiquidPct.toFixed(1)}% of Liquid Equities (Cap: ${prof.employerCapPct.toFixed(0)}%)`,
+      detail: prof.employerPolicy || "Trim employer stock systematically into low-cost core index."
+    });
+  }
+  if (usEstateOver) {
+    alerts.push({
+      tone: "warn",
+      title: `US Estate-Tax Exposure: US$${Math.round(usSitusUsd).toLocaleString("en-US")} (${fmt0(usSitusSgd)}) vs US$${prof.usEstateThresholdUsd.toLocaleString("en-US")} Threshold`,
+      detail: `US-domiciled holdings (${usSitusHoldings.map(h => h.ticker).join(", ")}) exceed the non-resident alien threshold; Irish UCITS ETFs carry 0% US estate tax.`
+    });
+  }
+  if (largestPick && largestPickPct > prof.pickHardCapPct) {
+    alerts.push({
+      tone: "bad",
+      title: `Pick Cap Breach: ${largestPick.ticker} at ${largestPickPct.toFixed(1)}% (Hard Cap: ${prof.pickHardCapPct}%)`,
+      detail: "Exceeds single-pick sizing guardrail."
+    });
+  }
+  const betterIbkr = indexOptions.find(o => o.wrapper.toUpperCase().includes("IBKR") && o.status.toLowerCase().includes("better"));
+  const defaultIbkr = indexOptions.find(o => o.ticker.toUpperCase() === prof.benchmark.toUpperCase());
+  if (betterIbkr && defaultIbkr && betterIbkr.terPct < defaultIbkr.terPct) {
+    const bpsSave = Math.round((defaultIbkr.terPct - betterIbkr.terPct) * 100);
+    alerts.push({
+      tone: "info",
+      title: `Lower-Fee Core Index Available: ${betterIbkr.ticker} (${betterIbkr.terPct.toFixed(2)}% TER vs ${defaultIbkr.ticker} ${defaultIbkr.terPct.toFixed(2)}%)`,
+      detail: `Saves ${bpsSave} bps/yr on new IBKR cash & RSU proceeds with broader coverage (${betterIbkr.coverage}). Keep existing shares — no need to churn.`
+    });
+  }
+
+  // Freshness bar
+  const freshnessHtml = `
+    <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-xl px-4 py-2.5 text-xs">
+      <div class="flex flex-wrap items-center gap-2 text-slate-300">
+        <span class="font-semibold text-slate-100">📈 Equity Portfolio & Thesis Tracker</span>
+        ${prof.positionsAsOf ? statusBadge(`Positions as of ${prof.positionsAsOf}`, "info") : ""}
+        ${prof.lastReviewed ? statusBadge(`Reviewed ${prof.lastReviewed}`, "neutral") : ""}
+      </div>
+      <div class="text-[11px] text-slate-400">
+        Core Benchmark: <span class="text-slate-200 font-semibold">${escHtml_(prof.benchmark)}</span> • 0% SG Capital Gains Tax
+      </div>
+    </div>`;
+
+  // Priority alerts HTML
+  const alertsHtml = alerts.length ? `
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+      ${alerts.map(a => {
+        const t = getTone_(a.tone);
+        return `
+          <div class="bg-slate-900 border ${t.border} border-l-4 ${t.left} rounded-xl p-3.5 space-y-1">
+            <div class="text-xs font-semibold ${t.text}">${escHtml_(a.title)}</div>
+            <p class="text-xs text-slate-300 leading-relaxed">${escHtml_(a.detail)}</p>
+          </div>`;
+      }).join("")}
+    </div>` : "";
+
+  // 4 Top KPIs
+  const kpisHtml = `
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      ${kpi({
+        label: "Total Equities",
+        value: fmt0(totalVal),
+        sub: `${corePct.toFixed(0)}% Core • ${employerPct.toFixed(0)}% Employer • ${pickPct.toFixed(0)}% Picks`,
+        tone: "info"
+      })}
+      ${kpi({
+        label: "Unrealized P&L",
+        value: `${totalUnreal >= 0 ? "+" : ""}${fmt0(totalUnreal)}`,
+        sub: `${totalUnrealPct >= 0 ? "+" : ""}${totalUnrealPct.toFixed(1)}% vs ${fmt0(totalCost)} cost`,
+        tone: totalUnreal >= 0 ? "good" : "bad",
+        valueTone: totalUnreal >= 0 ? "good" : "bad"
+      })}
+      ${kpi({
+        label: "Core Index Share",
+        value: `${corePct.toFixed(1)}%`,
+        sub: coreMatchedVal > 0
+          ? `${fmt0(coreTotalVal)} • Avg TER ${weightedCoreTer.toFixed(2)}% (All-in ${weightedCoreDrag.toFixed(2)}%)`
+          : `${fmt0(coreTotalVal)} across ${coreHoldings.length} funds`,
+        tone: corePct >= 60 ? "good" : "warn"
+      })}
+      ${kpi({
+        label: "US Estate-Tax Situs",
+        value: `US$${Math.round(usSitusUsd).toLocaleString("en-US")}`,
+        sub: usEstateOver
+          ? `Over US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k cap (${usSitusHoldings.map(h => h.ticker).join(", ")})`
+          : `Under US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k NRA threshold`,
+        tone: usEstateOver ? "warn" : "good",
+        valueTone: usEstateOver ? "warn" : "good"
+      })}
+    </div>`;
+
+  // Allocation Donut + Guardrails Card
+  const mixSlices = [
+    { name: "Core Index (IBKR)", val: coreIbkrVal, color: "#10b981" },
+    { name: "Core Index (SRS)",  val: coreSrsVal,  color: "#38bdf8" },
+    { name: "Employer Stock",    val: employerVal, color: "#f59e0b" },
+    { name: "Individual Picks",  val: pickVal,     color: "#8b5cf6" }
+  ].filter(s => s.val > 0);
+
+  const mixGuardrailsHtml = `
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      ${sectionCard({
+        title: "Portfolio Mix",
+        subtitle: "Core global index vs. employer stock & satellite picks",
+        bodyHtml: `
+          <div class="flex flex-col sm:flex-row items-center gap-4">
+            ${renderAllocDonutSvg_(mixSlices, totalVal)}
+            <div class="flex-1 w-full space-y-2">
+              ${mixSlices.map(s => {
+                const p = totalVal > 0 ? (s.val / totalVal) * 100 : 0;
+                return `
+                  <div class="flex items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${s.color}"></span>
+                      <span class="text-slate-200 truncate">${escHtml_(s.name)}</span>
+                    </div>
+                    <div class="tabular-nums text-right shrink-0">
+                      <span class="font-semibold text-slate-100">${fmt0(s.val)}</span>
+                      <span class="text-slate-400 ml-1">(${p.toFixed(1)}%)</span>
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>
+          </div>`
+      })}
+      ${sectionCard({
+        title: "Risk & Sizing Guardrails",
+        subtitle: "Live check against your personal rulebook & concentration caps",
+        bodyHtml: `
+          <div class="space-y-3">
+            ${progressBar({
+              pct: Math.min(100, (employerLiquidPct / Math.max(1, prof.employerCapPct * 1.5)) * 100),
+              markerPct: (prof.employerCapPct / (prof.employerCapPct * 1.5)) * 100,
+              tone: employerLiquidPct > prof.employerCapPct ? "warn" : "good",
+              labelLeft: `Employer Stock (% of Liquid Equities)`,
+              labelRight: `${employerLiquidPct.toFixed(1)}% / ${prof.employerCapPct.toFixed(0)}% cap`
+            })}
+            ${progressBar({
+              pct: Math.min(100, (largestPickPct / Math.max(1, prof.pickHardCapPct)) * 100),
+              tone: largestPickPct > prof.pickHardCapPct ? "bad" : (largestPickPct > prof.pickStartPct ? "info" : "good"),
+              labelLeft: `Largest Individual Pick (${largestPick ? escHtml_(largestPick.ticker) : "None"})`,
+              labelRight: `${largestPickPct.toFixed(1)}% / ${prof.pickHardCapPct.toFixed(0)}% hard cap`
+            })}
+            ${progressBar({
+              pct: Math.min(100, (usSitusUsd / Math.max(1, prof.usEstateThresholdUsd * 3)) * 100),
+              markerPct: (1 / 3) * 100,
+              tone: usEstateOver ? "warn" : "good",
+              labelLeft: `US-Domiciled Estate-Tax Exposure`,
+              labelRight: `US$${Math.round(usSitusUsd).toLocaleString("en-US")} / US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k cap`
+            })}
+            ${progressBar({
+              pct: corePct,
+              variant: "hurdle",
+              targetPct: 70,
+              labelLeft: `Core Global Index Allocation`,
+              labelRight: `${corePct.toFixed(1)}% (target >=70%)`
+            })}
+          </div>`
+      })}
+    </div>`;
+
+  // Core Index & Wrapper Optimizer Section (IBKR Cash vs POEMS/Endowus SRS)
+  const filteredIdx = indexOptions.filter(o => {
+    if (activeInvWrapper === "IBKR") return o.wrapper.toUpperCase().includes("IBKR");
+    if (activeInvWrapper === "SRS") return o.wrapper.toUpperCase().includes("SRS");
+    return true;
+  }).sort((a, b) => a.allInDragPct - b.allInDragPct);
+
+  const idxStatusTone_ = s => {
+    const lo = String(s || "").toLowerCase();
+    if (lo.includes("better") || lo.includes("best")) return "good";
+    if (lo.includes("held")) return "info";
+    if (lo.includes("pricier")) return "bad";
+    return "neutral";
+  };
+
+  const indexSectionHtml = indexOptions.length ? sectionCard({
+    title: "Core Index & Wrapper Optimizer (IBKR vs. POEMS SRS)",
+    subtitle: "Apples-to-apples All-In Annual Drag = TER + Platform Fee + Est. US Dividend Withholding Tax (IE 15% vs LU 30%)",
+    rightHtml: segmentedControl({
+      ariaLabel: "Filter index wrapper",
+      onClickFn: "setInvWrapper_",
+      active: activeInvWrapper,
+      options: [
+        { id: "ALL",  label: "All Wrappers" },
+        { id: "IBKR", label: "IBKR (Cash)" },
+        { id: "SRS",  label: "SRS (POEMS / Endowus)" }
+      ]
+    }),
+    bodyHtml: `
+      <div class="overflow-x-auto -mx-4 px-4">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <th class="py-2 pr-3">Fund / Wrapper</th>
+              <th class="py-2 px-2">Dom / Ccy</th>
+              <th class="py-2 px-2 text-right">TER</th>
+              <th class="py-2 px-2 text-right">Platform</th>
+              <th class="py-2 px-2 text-right">Est. DWT</th>
+              <th class="py-2 px-2 text-right">All-In / yr</th>
+              <th class="py-2 pl-3">Status & Verdict</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800/70">
+            ${filteredIdx.map(o => {
+              const heldMatch = holdings.find(h => h.ticker.toUpperCase() === o.ticker.toUpperCase());
+              const isLeader = o.status.toLowerCase().includes("better") || o.status.toLowerCase().includes("best");
+              return `
+                <tr class="${isLeader ? "bg-emerald-500/5" : ""} hover:bg-slate-800/40 transition">
+                  <td class="py-2.5 pr-3 align-top">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-bold text-slate-100">${escHtml_(o.ticker)}</span>
+                      <span class="text-[11px] text-slate-400">${escHtml_(o.wrapper)}</span>
+                      ${heldMatch ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 tabular-nums">${fmt0(heldMatch.valueSgd)}</span>` : ""}
+                    </div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">${escHtml_(o.coverage)}</div>
+                  </td>
+                  <td class="py-2.5 px-2 align-top whitespace-nowrap text-slate-300">${escHtml_(o.domicile)} · ${escHtml_(o.currency)}</td>
+                  <td class="py-2.5 px-2 align-top text-right tabular-nums text-slate-200">${o.terPct.toFixed(2)}%</td>
+                  <td class="py-2.5 px-2 align-top text-right tabular-nums ${o.platformFeePct > 0 ? "text-rose-300 font-semibold" : "text-emerald-300"}">${o.platformFeePct.toFixed(2)}%</td>
+                  <td class="py-2.5 px-2 align-top text-right tabular-nums ${o.dwtDragPct > 0.20 ? "text-amber-300" : "text-slate-300"}">~${o.dwtDragPct.toFixed(2)}%</td>
+                  <td class="py-2.5 px-2 align-top text-right tabular-nums font-bold ${o.allInDragPct <= 0.25 ? "text-emerald-300" : (o.allInDragPct >= 0.50 ? "text-rose-300" : "text-slate-100")}">~${o.allInDragPct.toFixed(2)}%</td>
+                  <td class="py-2.5 pl-3 align-top max-w-sm">
+                    <div class="mb-1">${statusBadge(o.status, idxStatusTone_(o.status))}</div>
+                    <div class="text-[11px] text-slate-300 leading-relaxed">${escHtml_(o.verdict)}</div>
+                  </td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+        <div class="rounded-lg bg-slate-950/70 border border-emerald-500/30 p-3 text-xs space-y-1">
+          <div class="font-semibold text-emerald-300">IBKR Cash & RSU Proceeds Takeaway</div>
+          <p class="text-slate-300 leading-relaxed">Keep existing FWRA / VWRA / WEBN shares (0% SG CGT, no urgency to churn). For new USD inflows, <strong>VALL (0.07% TER, ~0.21% all-in)</strong> beats FWRA (0.15%) by 8 bps/yr and adds small-cap coverage without EUR FX.</p>
+        </div>
+        <div class="rounded-lg bg-slate-950/70 border border-sky-500/30 p-3 text-xs space-y-1">
+          <div class="font-semibold text-sky-300">SRS Unit Trust (POEMS) Takeaway</div>
+          <p class="text-slate-300 leading-relaxed">Keep <strong>POEMS A12S (~0.39% all-in)</strong> for SRS: 0.10% TER + 0% platform fee still beats Endowus Irish-domiciled funds (~0.56% all-in) because Endowus's 0.30% platform fee outweighs the ~0.15% US DWT difference.</p>
+        </div>
+      </div>`
+  }) : "";
+
+  // Holdings & Written Theses Section
+  const filteredHoldings = holdings.filter(h => {
+    if (activeInvCategory === "ALL") return true;
+    if (activeInvCategory === "action") {
+      const st = (h.thesis && h.thesis.status || "").toLowerCase();
+      return st === "exit" || st === "trim" || st === "watch";
+    }
+    return h.category === activeInvCategory;
+  });
+
+  const thesisStatusTone_ = st => {
+    const lo = String(st || "").toLowerCase();
+    if (lo === "exit") return "bad";
+    if (lo === "trim" || lo === "watch") return "warn";
+    if (lo === "core" || lo === "hold") return "good";
+    return "neutral";
+  };
+
+  const catLabel_ = c => c === "core" ? "Core Index" : (c === "employer" ? "Employer" : "Pick");
+
+  const holdingsHtml = sectionCard({
+    title: "Holdings, Written Theses & Review Deadlines",
+    subtitle: "Expand any position to inspect its KPIs, explicit sell trigger, and review horizon",
+    rightHtml: segmentedControl({
+      ariaLabel: "Filter holdings",
+      onClickFn: "setInvCategory_",
+      active: activeInvCategory,
+      options: [
+        { id: "ALL",      label: `All (${holdings.length})` },
+        { id: "core",     label: `Core (${coreHoldings.length})` },
+        { id: "employer", label: `Employer (${employerHoldings.length})` },
+        { id: "pick",     label: `Picks (${pickHoldings.length})` },
+        { id: "action",   label: "Watch / Exit" }
+      ]
+    }),
+    bodyHtml: `
+      <div class="space-y-2">
+        ${filteredHoldings.map(h => {
+          const th = h.thesis;
+          const st = th ? th.status : (h.category === "core" ? "Core" : "Unreviewed");
+          const isExit = st.toLowerCase() === "exit";
+          const pnlTone = h.unrealizedPnlSgd >= 0 ? "text-emerald-300" : "text-rose-300";
+          const wt = totalVal > 0 ? (h.valueSgd / totalVal) * 100 : h.weightPct;
+          return `
+            <details class="group rounded-xl bg-slate-950/60 border ${isExit ? "border-rose-500/40" : "border-slate-800"} overflow-hidden">
+              <summary class="cursor-pointer list-none px-3.5 py-3 hover:bg-slate-800/40 transition">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="text-sm font-bold text-slate-100">${escHtml_(h.ticker)}</span>
+                      <span class="text-xs text-slate-300 truncate">${escHtml_(h.name)}</span>
+                      ${statusBadge(st, thesisStatusTone_(st))}
+                      <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">${escHtml_(catLabel_(h.category))} · ${escHtml_(h.domicile || "—")} · ${escHtml_(h.currency)}</span>
+                    </div>
+                    ${th && th.deadline ? `<div class="text-[11px] mt-1 ${isExit ? "text-rose-300 font-semibold" : "text-slate-400"}">Deadline: ${escHtml_(th.deadline)}</div>` : ""}
+                  </div>
+                  <div class="flex items-center gap-4 text-right tabular-nums shrink-0">
+                    <div>
+                      <div class="text-xs font-bold text-slate-100">${fmt0(h.valueSgd)}</div>
+                      <div class="text-[11px] text-slate-400">${wt.toFixed(1)}% weight</div>
+                    </div>
+                    <div class="min-w-[82px]">
+                      <div class="text-xs font-semibold ${pnlTone}">${h.unrealizedPnlSgd >= 0 ? "+" : ""}${fmt0(h.unrealizedPnlSgd)}</div>
+                      <div class="text-[11px] ${pnlTone}">${h.unrealizedPnlPct >= 0 ? "+" : ""}${h.unrealizedPnlPct.toFixed(1)}%</div>
+                    </div>
+                    <span class="text-slate-500 text-xs transition-transform group-open:rotate-180" aria-hidden="true">▾</span>
+                  </div>
+                </div>
+              </summary>
+              <div class="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80 space-y-2.5 text-xs">
+                <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400 tabular-nums">
+                  <span>Qty: <strong class="text-slate-200">${h.qty.toLocaleString("en-SG", {maximumFractionDigits: 3})}</strong></span>
+                  <span>Avg Cost: <strong class="text-slate-200">${escHtml_(h.currency)} ${h.costPrice.toFixed(2)}</strong></span>
+                  <span>Close: <strong class="text-slate-200">${escHtml_(h.currency)} ${h.closePrice.toFixed(2)}</strong></span>
+                  <span>Cost Basis: <strong class="text-slate-200">${fmt0(h.costBasisSgd)}</strong></span>
+                  ${h.netDivSgd > 0 ? `<span>Net Div: <strong class="text-emerald-300">${fmt0(h.netDivSgd)}</strong></span>` : ""}
+                </div>
+                ${th ? `
+                  <div class="space-y-1.5">
+                    <div><span class="text-slate-400 font-semibold">Why Own:</span> <span class="text-slate-200">${escHtml_(th.whyOwn)}</span></div>
+                    ${th.kpis.length ? `
+                      <div>
+                        <span class="text-slate-400 font-semibold">Tracked KPIs:</span>
+                        <ul class="list-disc list-inside text-slate-300 mt-0.5 space-y-0.5">
+                          ${th.kpis.map(k => `<li>${escHtml_(k)}</li>`).join("")}
+                        </ul>
+                      </div>` : ""}
+                    ${th.sellTrigger ? `<div><span class="text-rose-300 font-semibold">Sell Trigger:</span> <span class="text-slate-200">${escHtml_(th.sellTrigger)}</span></div>` : ""}
+                    <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400 pt-1">
+                      ${th.horizon ? `<span>Horizon: <strong class="text-slate-300">${escHtml_(th.horizon)}</strong></span>` : ""}
+                      ${th.lastReviewed ? `<span>Last Reviewed: <strong class="text-slate-300">${escHtml_(th.lastReviewed)}</strong></span>` : ""}
+                    </div>
+                  </div>
+                ` : `<div class="text-slate-400 italic">No written thesis recorded yet.</div>`}
+              </div>
+            </details>`;
+        }).join("")}
+      </div>`
+  });
+
+  // Scorecard & Personal Rulebook (2-column bottom section)
+  const bottomGridHtml = (scorecard.length || rulebook.length) ? `
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      ${scorecard.length ? sectionCard({
+        title: "Advisor Verdict Scorecard",
+        subtitle: "Falsifiable verdicts logged at decision time vs. benchmark",
+        bodyHtml: `
+          <div class="space-y-2.5">
+            ${scorecard.map(sc => `
+              <div class="rounded-lg bg-slate-950/60 border border-slate-800 p-3 space-y-1.5 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-bold text-slate-100">${escHtml_(sc.ticker)}</span>
+                    ${statusBadge(`${sc.verdict} (${sc.confidence})`, thesisStatusTone_(sc.verdict))}
+                  </div>
+                  <span class="text-[11px] text-slate-400 tabular-nums">${escHtml_(sc.date)} • ${escHtml_(sc.currency)} ${sc.priceAtVerdict.toFixed(2)} vs ${escHtml_(prof.benchmark)} ${sc.benchAtVerdict.toFixed(2)}</span>
+                </div>
+                <p class="text-slate-300 leading-relaxed">${escHtml_(sc.reason)}</p>
+                ${sc.flipCondition ? `<div class="text-[11px] text-slate-400"><strong class="text-sky-300">Flip condition:</strong> ${escHtml_(sc.flipCondition)}</div>` : ""}
+              </div>`).join("")}
+          </div>`
+      }) : ""}
+      ${rulebook.length ? sectionCard({
+        title: "Personal Investing Rulebook",
+        subtitle: "Hard-won rules from closed-trade post-mortems",
+        bodyHtml: `
+          <div class="space-y-2">
+            ${rulebook.map((rb, idx) => `
+              <div class="rounded-lg bg-slate-950/60 border border-slate-800 p-2.5 text-xs space-y-0.5">
+                <div class="flex items-start justify-between gap-2">
+                  <span class="font-semibold text-slate-100">${idx + 1}. ${escHtml_(rb.rule)}</span>
+                  ${rb.origin ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 shrink-0">${escHtml_(rb.origin)}</span>` : ""}
+                </div>
+                <p class="text-[11px] text-slate-400 leading-relaxed">${escHtml_(rb.why)}</p>
+              </div>`).join("")}
+          </div>`
+      }) : ""}
+    </div>` : "";
+
+  return `
+    <div class="space-y-4">
+      ${freshnessHtml}
+      ${alertsHtml}
+      ${kpisHtml}
+      ${mixGuardrailsHtml}
+      ${indexSectionHtml}
+      ${holdingsHtml}
+      ${bottomGridHtml}
+    </div>`;
+}
+
 function renderApp() {
   const wb = curWB();
   if (!wb) return;
   renderHeaderControls(wb);
   const el = document.getElementById("appView");
   if (activeTab === "exp") el.innerHTML = renderExpensesTab(wb);
+  else if (activeTab === "inv") el.innerHTML = renderInvestmentsTab(wb);
   else if (activeTab === "travel") el.innerHTML = renderTravelTab(wb);
   else if (activeTab === "nw") el.innerHTML = renderNetWorthTab(wb);
   else if (activeTab === "ins") el.innerHTML = renderInsuranceTab(wb);
