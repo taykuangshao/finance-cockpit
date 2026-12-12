@@ -6633,36 +6633,36 @@ function renderInvestmentsTab(wb) {
       }).join("")}
     </div>` : "";
 
-  // 4 Top KPIs
+  // 4 Top KPIs (concise subtitles for 2-col mobile readability)
   const kpisHtml = `
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
       ${kpi({
         label: "Total Equities",
         value: fmt0(totalVal),
-        sub: `${corePct.toFixed(0)}% Core • ${employerPct.toFixed(0)}% Employer • ${pickPct.toFixed(0)}% Picks`,
+        sub: `${corePct.toFixed(0)}% Core · ${employerPct.toFixed(0)}% Emp · ${pickPct.toFixed(0)}% Pick`,
         tone: "info"
       })}
       ${kpi({
         label: "Unrealized P&L",
         value: `${totalUnreal >= 0 ? "+" : ""}${fmt0(totalUnreal)}`,
-        sub: `${totalUnrealPct >= 0 ? "+" : ""}${totalUnrealPct.toFixed(1)}% vs ${fmt0(totalCost)} cost`,
+        sub: `${totalUnrealPct >= 0 ? "+" : ""}${totalUnrealPct.toFixed(1)}% vs ${fmtShortK_(totalCost)} cost`,
         tone: totalUnreal >= 0 ? "good" : "bad",
         valueTone: totalUnreal >= 0 ? "good" : "bad"
       })}
       ${kpi({
-        label: "Core Index Share",
+        label: "Core Index",
         value: `${corePct.toFixed(1)}%`,
         sub: coreMatchedVal > 0
-          ? `${fmt0(coreTotalVal)} • Avg TER ${weightedCoreTer.toFixed(2)}% (All-in ${weightedCoreDrag.toFixed(2)}%)`
-          : `${fmt0(coreTotalVal)} across ${coreHoldings.length} funds`,
+          ? `${fmtShortK_(coreTotalVal)} · ${weightedCoreTer.toFixed(2)}% TER (${weightedCoreDrag.toFixed(2)}% all-in)`
+          : `${fmtShortK_(coreTotalVal)} across ${coreHoldings.length} funds`,
         tone: corePct >= 60 ? "good" : "warn"
       })}
       ${kpi({
-        label: "US Estate-Tax Situs",
-        value: `US$${Math.round(usSitusUsd).toLocaleString("en-US")}`,
+        label: "US Estate Situs",
+        value: `US$${Math.round(usSitusUsd / 1000).toLocaleString("en-US")}k`,
         sub: usEstateOver
           ? `Over US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k cap (${usSitusHoldings.map(h => h.ticker).join(", ")})`
-          : `Under US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k NRA threshold`,
+          : `Under US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k threshold`,
         tone: usEstateOver ? "warn" : "good",
         valueTone: usEstateOver ? "warn" : "good"
       })}
@@ -6711,34 +6711,34 @@ function renderInvestmentsTab(wb) {
               pct: Math.min(100, (employerLiquidPct / Math.max(1, prof.employerCapPct * 1.5)) * 100),
               markerPct: (prof.employerCapPct / (prof.employerCapPct * 1.5)) * 100,
               tone: employerLiquidPct > prof.employerCapPct ? "warn" : "good",
-              labelLeft: `Employer Stock (% of Liquid Equities)`,
+              labelLeft: `Employer (% Liquid Equities)`,
               labelRight: `${employerLiquidPct.toFixed(1)}% / ${prof.employerCapPct.toFixed(0)}% cap`
             })}
             ${progressBar({
               pct: Math.min(100, (largestPickPct / Math.max(1, prof.pickHardCapPct)) * 100),
               tone: largestPickPct > prof.pickHardCapPct ? "bad" : (largestPickPct > prof.pickStartPct ? "info" : "good"),
-              labelLeft: `Largest Individual Pick (${largestPick ? escHtml_(largestPick.ticker) : "None"})`,
-              labelRight: `${largestPickPct.toFixed(1)}% / ${prof.pickHardCapPct.toFixed(0)}% hard cap`
+              labelLeft: `Largest Pick (${largestPick ? escHtml_(largestPick.ticker) : "None"})`,
+              labelRight: `${largestPickPct.toFixed(1)}% / ${prof.pickHardCapPct.toFixed(0)}% cap`
             })}
             ${progressBar({
               pct: Math.min(100, (usSitusUsd / Math.max(1, prof.usEstateThresholdUsd * 3)) * 100),
               markerPct: (1 / 3) * 100,
               tone: usEstateOver ? "warn" : "good",
-              labelLeft: `US-Domiciled Estate-Tax Exposure`,
-              labelRight: `US$${Math.round(usSitusUsd).toLocaleString("en-US")} / US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k cap`
+              labelLeft: `US Estate-Tax Situs`,
+              labelRight: `US$${Math.round(usSitusUsd / 1000).toLocaleString("en-US")}k / US$${(prof.usEstateThresholdUsd / 1000).toFixed(0)}k`
             })}
             ${progressBar({
               pct: corePct,
               variant: "hurdle",
               targetPct: 70,
-              labelLeft: `Core Global Index Allocation`,
+              labelLeft: `Core Index Allocation`,
               labelRight: `${corePct.toFixed(1)}% (target >=70%)`
             })}
           </div>`
       })}
     </div>`;
 
-  // Core Index & Wrapper Optimizer Section (IBKR Cash vs POEMS/Endowus SRS)
+  // Core Index & Wrapper Optimizer Section (Mobile Stacked Cards + Desktop Table)
   const filteredIdx = indexOptions.filter(o => {
     if (activeInvWrapper === "IBKR") return o.wrapper.toUpperCase().includes("IBKR");
     if (activeInvWrapper === "SRS") return o.wrapper.toUpperCase().includes("SRS");
@@ -6753,69 +6753,118 @@ function renderInvestmentsTab(wb) {
     return "neutral";
   };
 
+  const indexMobileCardsHtml = `
+    <div class="md:hidden space-y-2.5">
+      ${filteredIdx.map(o => {
+        const heldMatch = holdings.find(h => h.ticker.toUpperCase() === o.ticker.toUpperCase());
+        const isLeader = o.status.toLowerCase().includes("better") || o.status.toLowerCase().includes("best");
+        const dragCls = o.allInDragPct <= 0.25 ? "text-emerald-300" : (o.allInDragPct >= 0.50 ? "text-rose-300" : "text-slate-100");
+        return `
+          <div class="rounded-xl p-3 space-y-2 border ${isLeader ? "bg-emerald-500/5 border-emerald-500/35" : "bg-slate-950/60 border-slate-800"}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-sm font-bold text-slate-100">${escHtml_(o.ticker)}</span>
+                  <span class="text-[11px] text-slate-400">${escHtml_(o.wrapper)}</span>
+                  ${heldMatch ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 tabular-nums">${fmtShortK_(heldMatch.valueSgd)}</span>` : ""}
+                </div>
+                <div class="text-[11px] text-slate-400 mt-0.5">${escHtml_(o.domicile)} · ${escHtml_(o.currency)} · ${escHtml_(o.coverage)}</div>
+              </div>
+              <div class="text-right shrink-0 tabular-nums">
+                <div class="text-sm font-bold ${dragCls}">~${o.allInDragPct.toFixed(2)}%</div>
+                <div class="text-[10px] text-slate-400">all-in / yr</div>
+              </div>
+            </div>
+            <div class="grid grid-cols-3 gap-1.5 bg-slate-900/80 border border-slate-800/80 rounded-lg p-2 text-center tabular-nums">
+              <div>
+                <div class="text-[10px] text-slate-400 uppercase">TER</div>
+                <div class="text-xs font-semibold text-slate-200">${o.terPct.toFixed(2)}%</div>
+              </div>
+              <div>
+                <div class="text-[10px] text-slate-400 uppercase">Platform</div>
+                <div class="text-xs font-semibold ${o.platformFeePct > 0 ? "text-rose-300" : "text-emerald-300"}">${o.platformFeePct.toFixed(2)}%</div>
+              </div>
+              <div>
+                <div class="text-[10px] text-slate-400 uppercase">Est. DWT</div>
+                <div class="text-xs font-semibold ${o.dwtDragPct > 0.20 ? "text-amber-300" : "text-slate-300"}">~${o.dwtDragPct.toFixed(2)}%</div>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${statusBadge(o.status, idxStatusTone_(o.status))}
+            </div>
+            <p class="text-[11px] text-slate-300 leading-relaxed">${escHtml_(o.verdict)}</p>
+          </div>`;
+      }).join("")}
+    </div>`;
+
+  const indexDesktopTableHtml = `
+    <div class="hidden md:block overflow-x-auto -mx-4 px-4">
+      <table class="w-full text-left border-collapse text-xs">
+        <thead>
+          <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+            <th class="py-2 pr-3">Fund / Wrapper</th>
+            <th class="py-2 px-2">Dom / Ccy</th>
+            <th class="py-2 px-2 text-right">TER</th>
+            <th class="py-2 px-2 text-right">Platform</th>
+            <th class="py-2 px-2 text-right">Est. DWT</th>
+            <th class="py-2 px-2 text-right">All-In / yr</th>
+            <th class="py-2 pl-3">Status & Verdict</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800/70">
+          ${filteredIdx.map(o => {
+            const heldMatch = holdings.find(h => h.ticker.toUpperCase() === o.ticker.toUpperCase());
+            const isLeader = o.status.toLowerCase().includes("better") || o.status.toLowerCase().includes("best");
+            return `
+              <tr class="${isLeader ? "bg-emerald-500/5" : ""} hover:bg-slate-800/40 transition">
+                <td class="py-2.5 pr-3 align-top">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-bold text-slate-100">${escHtml_(o.ticker)}</span>
+                    <span class="text-[11px] text-slate-400">${escHtml_(o.wrapper)}</span>
+                    ${heldMatch ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 tabular-nums">${fmt0(heldMatch.valueSgd)}</span>` : ""}
+                  </div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">${escHtml_(o.coverage)}</div>
+                </td>
+                <td class="py-2.5 px-2 align-top whitespace-nowrap text-slate-300">${escHtml_(o.domicile)} · ${escHtml_(o.currency)}</td>
+                <td class="py-2.5 px-2 align-top text-right tabular-nums text-slate-200">${o.terPct.toFixed(2)}%</td>
+                <td class="py-2.5 px-2 align-top text-right tabular-nums ${o.platformFeePct > 0 ? "text-rose-300 font-semibold" : "text-emerald-300"}">${o.platformFeePct.toFixed(2)}%</td>
+                <td class="py-2.5 px-2 align-top text-right tabular-nums ${o.dwtDragPct > 0.20 ? "text-amber-300" : "text-slate-300"}">~${o.dwtDragPct.toFixed(2)}%</td>
+                <td class="py-2.5 px-2 align-top text-right tabular-nums font-bold ${o.allInDragPct <= 0.25 ? "text-emerald-300" : (o.allInDragPct >= 0.50 ? "text-rose-300" : "text-slate-100")}">~${o.allInDragPct.toFixed(2)}%</td>
+                <td class="py-2.5 pl-3 align-top max-w-sm">
+                  <div class="mb-1">${statusBadge(o.status, idxStatusTone_(o.status))}</div>
+                  <div class="text-[11px] text-slate-300 leading-relaxed">${escHtml_(o.verdict)}</div>
+                </td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>`;
+
   const indexSectionHtml = indexOptions.length ? sectionCard({
-    title: "Core Index & Wrapper Optimizer (IBKR vs. POEMS SRS)",
-    subtitle: "Apples-to-apples All-In Annual Drag = TER + Platform Fee + Est. US Dividend Withholding Tax (IE 15% vs LU 30%)",
+    title: "Core Index & Wrapper Optimizer",
+    subtitle: "All-In Annual Drag = TER + Platform Fee + Est. US DWT (IE 15% vs LU 30%)",
     rightHtml: segmentedControl({
       ariaLabel: "Filter index wrapper",
       onClickFn: "setInvWrapper_",
       active: activeInvWrapper,
+      className: "max-w-full overflow-x-auto",
       options: [
-        { id: "ALL",  label: "All Wrappers" },
+        { id: "ALL",  label: "All" },
         { id: "IBKR", label: "IBKR (Cash)" },
-        { id: "SRS",  label: "SRS (POEMS / Endowus)" }
+        { id: "SRS",  label: "SRS (POEMS)" }
       ]
     }),
     bodyHtml: `
-      <div class="overflow-x-auto -mx-4 px-4">
-        <table class="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
-              <th class="py-2 pr-3">Fund / Wrapper</th>
-              <th class="py-2 px-2">Dom / Ccy</th>
-              <th class="py-2 px-2 text-right">TER</th>
-              <th class="py-2 px-2 text-right">Platform</th>
-              <th class="py-2 px-2 text-right">Est. DWT</th>
-              <th class="py-2 px-2 text-right">All-In / yr</th>
-              <th class="py-2 pl-3">Status & Verdict</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-800/70">
-            ${filteredIdx.map(o => {
-              const heldMatch = holdings.find(h => h.ticker.toUpperCase() === o.ticker.toUpperCase());
-              const isLeader = o.status.toLowerCase().includes("better") || o.status.toLowerCase().includes("best");
-              return `
-                <tr class="${isLeader ? "bg-emerald-500/5" : ""} hover:bg-slate-800/40 transition">
-                  <td class="py-2.5 pr-3 align-top">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="font-bold text-slate-100">${escHtml_(o.ticker)}</span>
-                      <span class="text-[11px] text-slate-400">${escHtml_(o.wrapper)}</span>
-                      ${heldMatch ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 tabular-nums">${fmt0(heldMatch.valueSgd)}</span>` : ""}
-                    </div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">${escHtml_(o.coverage)}</div>
-                  </td>
-                  <td class="py-2.5 px-2 align-top whitespace-nowrap text-slate-300">${escHtml_(o.domicile)} · ${escHtml_(o.currency)}</td>
-                  <td class="py-2.5 px-2 align-top text-right tabular-nums text-slate-200">${o.terPct.toFixed(2)}%</td>
-                  <td class="py-2.5 px-2 align-top text-right tabular-nums ${o.platformFeePct > 0 ? "text-rose-300 font-semibold" : "text-emerald-300"}">${o.platformFeePct.toFixed(2)}%</td>
-                  <td class="py-2.5 px-2 align-top text-right tabular-nums ${o.dwtDragPct > 0.20 ? "text-amber-300" : "text-slate-300"}">~${o.dwtDragPct.toFixed(2)}%</td>
-                  <td class="py-2.5 px-2 align-top text-right tabular-nums font-bold ${o.allInDragPct <= 0.25 ? "text-emerald-300" : (o.allInDragPct >= 0.50 ? "text-rose-300" : "text-slate-100")}">~${o.allInDragPct.toFixed(2)}%</td>
-                  <td class="py-2.5 pl-3 align-top max-w-sm">
-                    <div class="mb-1">${statusBadge(o.status, idxStatusTone_(o.status))}</div>
-                    <div class="text-[11px] text-slate-300 leading-relaxed">${escHtml_(o.verdict)}</div>
-                  </td>
-                </tr>`;
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
+      ${indexMobileCardsHtml}
+      ${indexDesktopTableHtml}
       <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
         <div class="rounded-lg bg-slate-950/70 border border-emerald-500/30 p-3 text-xs space-y-1">
-          <div class="font-semibold text-emerald-300">IBKR Cash & RSU Proceeds Takeaway</div>
-          <p class="text-slate-300 leading-relaxed">Keep existing FWRA / VWRA / WEBN shares (0% SG CGT, no urgency to churn). For new USD inflows, <strong>VALL (0.07% TER, ~0.21% all-in)</strong> beats FWRA (0.15%) by 8 bps/yr and adds small-cap coverage without EUR FX.</p>
+          <div class="font-semibold text-emerald-300">IBKR Cash & RSU Proceeds</div>
+          <p class="text-slate-300 leading-relaxed">Keep existing FWRA / VWRA / WEBN shares. For new USD inflows, <strong>VALL (0.07% TER, ~0.21% all-in)</strong> beats FWRA (0.15%) by 8 bps/yr and adds small caps without EUR FX.</p>
         </div>
         <div class="rounded-lg bg-slate-950/70 border border-sky-500/30 p-3 text-xs space-y-1">
-          <div class="font-semibold text-sky-300">SRS Unit Trust (POEMS) Takeaway</div>
-          <p class="text-slate-300 leading-relaxed">Keep <strong>POEMS A12S (~0.39% all-in)</strong> for SRS: 0.10% TER + 0% platform fee still beats Endowus Irish-domiciled funds (~0.56% all-in) because Endowus's 0.30% platform fee outweighs the ~0.15% US DWT difference.</p>
+          <div class="font-semibold text-sky-300">SRS Unit Trust (POEMS)</div>
+          <p class="text-slate-300 leading-relaxed">Keep <strong>POEMS A12S (~0.39% all-in)</strong> for SRS: 0.10% TER + 0% platform fee still beats Endowus Irish-domiciled funds (~0.56% all-in) after US DWT.</p>
         </div>
       </div>`
   }) : "";
@@ -6838,21 +6887,22 @@ function renderInvestmentsTab(wb) {
     return "neutral";
   };
 
-  const catLabel_ = c => c === "core" ? "Core Index" : (c === "employer" ? "Employer" : "Pick");
+  const catLabel_ = c => c === "core" ? "Core" : (c === "employer" ? "Employer" : "Pick");
 
   const holdingsHtml = sectionCard({
-    title: "Holdings, Written Theses & Review Deadlines",
-    subtitle: "Expand any position to inspect its KPIs, explicit sell trigger, and review horizon",
+    title: "Holdings & Written Theses",
+    subtitle: "Tap any holding to view KPIs, sell trigger, and review horizon",
     rightHtml: segmentedControl({
       ariaLabel: "Filter holdings",
       onClickFn: "setInvCategory_",
       active: activeInvCategory,
+      className: "max-w-full overflow-x-auto",
       options: [
         { id: "ALL",      label: `All (${holdings.length})` },
         { id: "core",     label: `Core (${coreHoldings.length})` },
-        { id: "employer", label: `Employer (${employerHoldings.length})` },
+        { id: "employer", label: `Emp (${employerHoldings.length})` },
         { id: "pick",     label: `Picks (${pickHoldings.length})` },
-        { id: "action",   label: "Watch / Exit" }
+        { id: "action",   label: "Watch/Exit" }
       ]
     }),
     bodyHtml: `
@@ -6865,32 +6915,28 @@ function renderInvestmentsTab(wb) {
           const wt = totalVal > 0 ? (h.valueSgd / totalVal) * 100 : h.weightPct;
           return `
             <details class="group rounded-xl bg-slate-950/60 border ${isExit ? "border-rose-500/40" : "border-slate-800"} overflow-hidden">
-              <summary class="cursor-pointer list-none px-3.5 py-3 hover:bg-slate-800/40 transition">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="text-sm font-bold text-slate-100">${escHtml_(h.ticker)}</span>
-                      <span class="text-xs text-slate-300 truncate">${escHtml_(h.name)}</span>
-                      ${statusBadge(st, thesisStatusTone_(st))}
-                      <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">${escHtml_(catLabel_(h.category))} · ${escHtml_(h.domicile || "—")} · ${escHtml_(h.currency)}</span>
-                    </div>
-                    ${th && th.deadline ? `<div class="text-[11px] mt-1 ${isExit ? "text-rose-300 font-semibold" : "text-slate-400"}">Deadline: ${escHtml_(th.deadline)}</div>` : ""}
+              <summary class="cursor-pointer list-none px-3.5 py-3 hover:bg-slate-800/40 transition space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-sm font-bold text-slate-100 shrink-0">${escHtml_(h.ticker)}</span>
+                    ${statusBadge(st, thesisStatusTone_(st))}
                   </div>
-                  <div class="flex items-center gap-4 text-right tabular-nums shrink-0">
-                    <div>
-                      <div class="text-xs font-bold text-slate-100">${fmt0(h.valueSgd)}</div>
-                      <div class="text-[11px] text-slate-400">${wt.toFixed(1)}% weight</div>
-                    </div>
-                    <div class="min-w-[82px]">
-                      <div class="text-xs font-semibold ${pnlTone}">${h.unrealizedPnlSgd >= 0 ? "+" : ""}${fmt0(h.unrealizedPnlSgd)}</div>
-                      <div class="text-[11px] ${pnlTone}">${h.unrealizedPnlPct >= 0 ? "+" : ""}${h.unrealizedPnlPct.toFixed(1)}%</div>
-                    </div>
+                  <div class="flex items-center gap-2 shrink-0 tabular-nums">
+                    <span class="text-sm font-bold text-slate-100">${fmt0(h.valueSgd)}</span>
                     <span class="text-slate-500 text-xs transition-transform group-open:rotate-180" aria-hidden="true">▾</span>
                   </div>
                 </div>
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="text-slate-300 truncate min-w-0">${escHtml_(h.name)}</span>
+                  <span class="font-semibold ${pnlTone} tabular-nums shrink-0">${h.unrealizedPnlSgd >= 0 ? "+" : ""}${fmt0(h.unrealizedPnlSgd)} (${h.unrealizedPnlPct >= 0 ? "+" : ""}${h.unrealizedPnlPct.toFixed(1)}%)</span>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
+                  <span>${wt.toFixed(1)}% wt · ${escHtml_(catLabel_(h.category))} · ${escHtml_(h.domicile || "—")} · ${escHtml_(h.currency)}</span>
+                  ${th && th.deadline ? `<span class="${isExit ? "text-rose-300 font-semibold" : "text-slate-400"}">Due: ${escHtml_(th.deadline)}</span>` : ""}
+                </div>
               </summary>
-              <div class="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80 space-y-2.5 text-xs">
-                <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400 tabular-nums">
+              <div class="px-3.5 pb-3.5 pt-2.5 border-t border-slate-800/80 space-y-2.5 text-xs">
+                <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400 tabular-nums">
                   <span>Qty: <strong class="text-slate-200">${h.qty.toLocaleString("en-SG", {maximumFractionDigits: 3})}</strong></span>
                   <span>Avg Cost: <strong class="text-slate-200">${escHtml_(h.currency)} ${h.costPrice.toFixed(2)}</strong></span>
                   <span>Close: <strong class="text-slate-200">${escHtml_(h.currency)} ${h.closePrice.toFixed(2)}</strong></span>
@@ -6930,12 +6976,12 @@ function renderInvestmentsTab(wb) {
           <div class="space-y-2.5">
             ${scorecard.map(sc => `
               <div class="rounded-lg bg-slate-950/60 border border-slate-800 p-3 space-y-1.5 text-xs">
-                <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-1.5">
                   <div class="flex items-center gap-1.5">
                     <span class="font-bold text-slate-100">${escHtml_(sc.ticker)}</span>
                     ${statusBadge(`${sc.verdict} (${sc.confidence})`, thesisStatusTone_(sc.verdict))}
                   </div>
-                  <span class="text-[11px] text-slate-400 tabular-nums">${escHtml_(sc.date)} • ${escHtml_(sc.currency)} ${sc.priceAtVerdict.toFixed(2)} vs ${escHtml_(prof.benchmark)} ${sc.benchAtVerdict.toFixed(2)}</span>
+                  <span class="text-[11px] text-slate-400 tabular-nums">${escHtml_(sc.date)} · ${escHtml_(sc.currency)} ${sc.priceAtVerdict.toFixed(2)} vs ${escHtml_(prof.benchmark)} ${sc.benchAtVerdict.toFixed(2)}</span>
                 </div>
                 <p class="text-slate-300 leading-relaxed">${escHtml_(sc.reason)}</p>
                 ${sc.flipCondition ? `<div class="text-[11px] text-slate-400"><strong class="text-sky-300">Flip condition:</strong> ${escHtml_(sc.flipCondition)}</div>` : ""}
@@ -6948,8 +6994,8 @@ function renderInvestmentsTab(wb) {
         bodyHtml: `
           <div class="space-y-2">
             ${rulebook.map((rb, idx) => `
-              <div class="rounded-lg bg-slate-950/60 border border-slate-800 p-2.5 text-xs space-y-0.5">
-                <div class="flex items-start justify-between gap-2">
+              <div class="rounded-lg bg-slate-950/60 border border-slate-800 p-2.5 text-xs space-y-1">
+                <div class="flex flex-wrap items-start justify-between gap-1.5">
                   <span class="font-semibold text-slate-100">${idx + 1}. ${escHtml_(rb.rule)}</span>
                   ${rb.origin ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 shrink-0">${escHtml_(rb.origin)}</span>` : ""}
                 </div>
