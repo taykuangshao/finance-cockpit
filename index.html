@@ -3058,8 +3058,8 @@ function renderNetWorthTab(wb) {
       if (a.valueSgd > capSgd + 500) {
         signals.push({
           tone: "warn",
-          title: `Idle Cash Above Bonus Cap: ${escHtml_(a.name)} (+${fmt0(a.valueSgd - capSgd)})`,
-          body: `<span class="tabular-nums">${fmt0(a.valueSgd)} exceeds its ${fmt0(capSgd)} bonus cap.</span> ${escHtml_(cashAllocNote || "Sweep excess into higher-yield savings, money market, or SSB.")}`
+          title: `Over Bonus Cap: ${escHtml_(a.name)} — ${fmt0(a.valueSgd - capSgd)} excess`,
+          body: `<span class="tabular-nums">${fmt0(a.valueSgd)} sits above its ${fmt0(capSgd)} bonus cap</span> (excess earns base rate only). ${cashAllocNote ? "Sweep excess per your Cash Allocation plan above." : "Sweep excess into higher-yield savings, money market, or SSB."}`
         });
       }
     }
@@ -3196,9 +3196,9 @@ function renderNetWorthTab(wb) {
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums text-slate-300">
           <span>Cash+Yield <strong class="text-slate-100">${fmt0(cashPlusYield)}</strong></span>
           <span class="text-slate-400">−</span>
-          <span>Emergency <strong class="text-emerald-300">${fmt0(emergTarget)}</strong></span>
-          <span class="text-slate-400">−</span>
           <span>Milestones <strong class="text-amber-300">${fmt0(committedTotal)}</strong></span>
+          <span class="text-slate-400">−</span>
+          <span>Emergency Fund <strong class="text-emerald-300">${fmt0(emergTarget)}</strong></span>
           <span class="text-slate-400">=</span>
           <span>Free to Invest <strong class="${freeToInvest >= 0 ? "text-sky-300" : "text-rose-300"}">${fmt0(freeToInvest)}</strong></span>
         </div>
@@ -3216,7 +3216,17 @@ function renderNetWorthTab(wb) {
           <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-400 mr-1"></span>Emergency Fund: <strong class="text-slate-200">${fmt0(emergTarget)}</strong> (${wfEmergPct.toFixed(0)}%)</span>
           <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400 mr-1"></span>Free to Invest: <strong class="${freeToInvest >= 0 ? "text-sky-300" : "text-rose-300"}">${fmt0(freeToInvest)}</strong> (${wfFreePct.toFixed(0)}%)</span>
         </div>
-        ${cashAllocNote && freeToInvest > 5000 ? `<div class="text-slate-300 pt-1 border-t border-slate-800/70">💡 ${escHtml_(cashAllocNote)}</div>` : ""}
+        ${cashAllocNote && freeToInvest > 5000 ? (() => {
+          const parts = cashAllocNote.split(/\s*\|\|\s*|\n+/).map(s => s.trim()).filter(Boolean);
+          return `<div class="text-slate-300 pt-2 border-t border-slate-800/70 space-y-1.5 leading-relaxed">${parts.map((line, idx) => {
+            const m = line.match(/^([^:]{2,32}:)\s*(.*)$/);
+            const icon = idx === 0 ? "💡" : "🗓️";
+            const tone = idx === 0 ? "text-emerald-300" : "text-sky-300";
+            return m
+              ? `<div class="flex items-start gap-1.5"><span class="shrink-0">${icon}</span><span><strong class="${tone}">${escHtml_(m[1])}</strong> ${escHtml_(m[2])}</span></div>`
+              : `<div class="flex items-start gap-1.5"><span class="shrink-0">${icon}</span><span>${escHtml_(line)}</span></div>`;
+          }).join("")}</div>`;
+        })() : ""}
       </div>
 
       ${evaluatedGoals.length ? `
@@ -3294,7 +3304,7 @@ function renderNetWorthTab(wb) {
       <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
         <div class="flex flex-wrap items-baseline justify-between gap-1">
           <h2 class="text-sm font-semibold text-slate-100">5-Bucket Allocation Mix (${accounts.length ? "Live" : escHtml_(latest.label)})</h2>
-          ${wtdCashYield > 0 ? `<span class="text-xs text-slate-400 tabular-nums">Cash+Yield avg ${wtdCashYield.toFixed(2)}%</span>` : ""}
+          ${wtdCashYield > 0 ? `<span class="text-xs text-slate-400 tabular-nums">Weighted Yield: ${wtdCashYield.toFixed(2)}% p.a.</span>` : ""}
         </div>
         <div class="flex flex-col sm:flex-row items-center gap-4">
           ${renderAllocDonutSvg_(mix, liveTotal)}
