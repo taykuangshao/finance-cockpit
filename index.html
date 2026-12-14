@@ -1686,12 +1686,19 @@ function collectNextActionsWithState_(wb) {
     if (billedAmt > 0 || isWaiveAndCut) {
       const feeAmt = billedAmt > 0 ? billedAmt : Number(r.annualFee || 0);
       const verifyAfter = nextYm_(billedMonth);
+      const actionLabel = isWaiveAndCut
+        ? `Waive & cancel: ${r.shortName}${feeAmt > 0 ? ` (${fmt0(feeAmt)})` : ""}`
+        : `Waive ${feeAmt > 0 ? `${fmt0(feeAmt)} ` : ""}fee: ${r.shortName}`;
+      const actionHint = isWaiveAndCut
+        ? `Request fee waiver and cancel ${r.shortName} via bank app/hotline, then tap ✓.`
+        : `Request ${r.shortName} annual fee waiver via bank app/hotline, then tap ✓ (verified on next statement).`;
       pushAction({
         id: `card_fee|${r.shortName}|${billedMonth}`,
         tone: "bad",
         priority: 0,
         badge: billedAmt > 0 ? "Fee billed" : "Waive & Cut",
-        label: `${r.shortName}${feeAmt > 0 ? ` (${fmt0(feeAmt)})` : ""}`,
+        label: actionLabel,
+        hint: actionHint,
         tab: "cards",
         sub: "lab",
         tabHint: "Cards",
@@ -1704,16 +1711,16 @@ function collectNextActionsWithState_(wb) {
           note: verifyAfter ? `Waived / handled — verify credit on ${verifyAfter} stmt` : "Waived / handled on dashboard"
         }
       });
-    } else if (!isCutAtRenewal && Number(r.annualFee || 0) > 0 && days !== null && days >= -14 && days <= 45) {
-      const urgent = days <= 30;
+    } else if (isCutAtRenewal && days !== null && days >= -14 && days <= 30) {
       const dTxt = days === 0 ? "today" : (days < 0 ? `${Math.abs(days)}d ago` : `${days}d`);
       const dlKey = String(r.deadline || "soon").trim();
       pushAction({
         id: `card_renewal|${r.shortName}|${dlKey}`,
-        tone: urgent ? "bad" : "warn",
-        priority: urgent ? 1 : 2,
-        badge: urgent ? "≤30d" : "Renewal",
-        label: `${r.shortName} fee check (${dTxt})`,
+        tone: "warn",
+        priority: 2,
+        badge: days <= 0 ? "Due" : `${days}d`,
+        label: `Cancel before renewal: ${r.shortName} (${dTxt})`,
+        hint: `Marked Cut at Renewal (${dlKey}). Cancel before the annual fee posts, then tap ✓.`,
         tab: "cards",
         sub: "lab",
         tabHint: "Cards",
@@ -1723,7 +1730,7 @@ function collectNextActionsWithState_(wb) {
           billedMonth: dlKey.slice(0, 7),
           billedAmount: Number(r.annualFee || 0),
           defaultStatus: "done",
-          note: `Fee renewal checked (${dlKey})`
+          note: `Cut-at-renewal handled (${dlKey})`
         }
       });
     }
@@ -1736,7 +1743,8 @@ function collectNextActionsWithState_(wb) {
         tone: urgent ? "bad" : "warn",
         priority: urgent ? 1 : 2,
         badge: `${r.expDays}d`,
-        label: `${r.program} points exp`,
+        label: `Redeem/transfer ${r.program} pts`,
+        hint: `${r.program} points expire on ${r.expiry}. Redeem or transfer before expiry, then tap ✓.`,
         tab: r.bank === "Singapore Airlines" ? "travel" : "cards",
         sub: "lab",
         tabHint: r.bank === "Singapore Airlines" ? "Travel" : "Cards",
@@ -1750,38 +1758,7 @@ function collectNextActionsWithState_(wb) {
     }
   });
 
-  // 2. Insurance renewals (__INS__), review actions & synergies (__INSMETA__)
-  (wb.cardRules || []).filter(r => r.shortName === "__INS__").forEach(r => {
-    const [rawOwner = "", layer = "", , verFlag = ""] = String(r.rewardType || "").split("|");
-    if (verFlag.trim() !== "yes") return;
-    const owner = rawOwner.trim();
-    const isJoint = layer.trim() === "Household" || owner.includes("&") || owner.includes("|");
-    const days = daysUntil_(parseFlexDate_(r.deadline));
-    if (days !== null && days >= -7 && days <= 60) {
-      const urgent = days <= 30;
-      const shortName = String(r.fullName || "").split("(")[0].trim();
-      const dTxt = days === 0 ? "today" : (days < 0 ? `${Math.abs(days)}d ago` : `${days}d`);
-      const dlKey = String(r.deadline || "").trim();
-      pushAction({
-        id: `ins_renewal|${shortName}|${dlKey}`,
-        tone: urgent ? "bad" : "warn",
-        priority: urgent ? 1 : 2,
-        badge: urgent ? `Renews ${dTxt}` : `${dTxt}`,
-        label: shortName,
-        owner: isJoint ? "" : owner,
-        days,
-        tab: "ins",
-        tabHint: "Cover",
-        ackMeta: {
-          type: "ins_renewal",
-          card: shortName,
-          defaultStatus: "done",
-          note: `Renewal acknowledged (${dlKey})`
-        }
-      });
-    }
-  });
-
+  // 2. Insurance review actions & dated triggers (__INSMETA__ only; passive MediSave/GIRO auto-renewals stay in the policy table)
   const insOwners = insIndividualOwners(wb);
   const primaryOwner = insOwners[0] || "";
   (wb.cardRules || []).filter(r => r.shortName === "__INSMETA__").forEach(r => {
@@ -1802,6 +1779,7 @@ function collectNextActionsWithState_(wb) {
           priority: isUrgent ? 0 : 2,
           badge: isUrgent ? "Urgent" : "Plan",
           label: shortSeg,
+          hint: `${clean} — review in Cover tab, then tap ✓ when done.`,
           owner,
           tab: "ins",
           tabHint: "Cover",
@@ -1825,6 +1803,7 @@ function collectNextActionsWithState_(wb) {
           priority: urgent ? 1 : 2,
           badge: `${days}d`,
           label: title,
+          hint: `${title} (${dlKey}) — review policy change trigger in Cover tab, then tap ✓ when done.`,
           days,
           tab: "ins",
           tabHint: "Cover",
@@ -1855,6 +1834,7 @@ function collectNextActionsWithState_(wb) {
           priority: 2,
           badge: `+${fmt0(a.valueSgd - capSgd)} idle`,
           label: `Move ${shortAcc} > ${fmt0(capSgd)} cap`,
+          hint: `Sweep ${fmt0(a.valueSgd - capSgd)} above the ${fmt0(capSgd)} bonus cap to higher-yield cash/SSB, then tap ✓.`,
           tab: "nw",
           anchor: "nwSignals",
           tabHint: "Wealth",
@@ -1880,7 +1860,8 @@ function collectNextActionsWithState_(wb) {
         tone: "warn",
         priority: 2,
         badge: `${share.toFixed(0)}% eq`,
-        label: `Concentration: ${shortStock} (> ${singleStockCapPct}% cap)`,
+        label: `Review/trim ${shortStock} (>${singleStockCapPct}% cap)`,
+        hint: `${shortStock} is ${share.toFixed(0)}% of equities (cap ${singleStockCapPct}%). Trim or tap ✓ to snooze 45d if quarterly plan is on track.`,
         tab: "nw",
         anchor: "nwSignals",
         tabHint: "Wealth",
@@ -1907,7 +1888,8 @@ function collectNextActionsWithState_(wb) {
       tone: hasUrgentDoc ? "bad" : "warn",
       priority: hasUrgentDoc ? 1 : 2,
       badge: `${totalMissing} pending`,
-      label: `Missing Docs${breakdown}`,
+      label: `Upload missing docs${breakdown}`,
+      hint: `Open Docs tab to view download steps and upload ${totalMissing} pending document${totalMissing > 1 ? "s" : ""}.`,
       tab: "docs",
       tabHint: "Docs",
       ackMeta: {
@@ -3011,8 +2993,9 @@ function renderNetWorthTab(wb) {
     const subJs = escJsStr_(a.sub || "");
     const ancJs = escJsStr_(a.anchor || "");
     const idJs = escJsStr_(a.id || "");
+    const tipAttr = escHtml_(a.hint || `Open ${a.tabHint || "tab"} to handle this action`);
     return `<div class="inline-flex items-stretch rounded-lg border ${t.bg} ${t.border} overflow-hidden">
-      <button type="button" onclick="goToNextAction_('${tabJs}','${subJs}','${ancJs}')" class="min-h-[36px] px-2.5 py-1.5 text-left text-xs inline-flex items-center gap-1.5 hover:brightness-110 transition">
+      <button type="button" onclick="goToNextAction_('${tabJs}','${subJs}','${ancJs}')" title="${tipAttr}" class="min-h-[36px] px-2.5 py-1.5 text-left text-xs inline-flex items-center gap-1.5 hover:brightness-110 transition">
         <span class="w-2 h-2 rounded-full shrink-0" style="background:${t.hex}" aria-hidden="true"></span>
         <span class="font-semibold ${t.text} shrink-0">${escHtml_(a.badge)}</span>
         <span class="text-slate-100">${escHtml_(a.label)}</span>
@@ -5952,7 +5935,8 @@ function renderInsuranceTab(wb) {
           const t = getTone_(c.tone);
           const ownerPrefix = (resolvedOwner === "ALL" && c.owner) ? `${escHtml_(c.owner)}: ` : "";
           const idJs = c.id ? String(c.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'") : "";
-          return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${t.bg} ${t.border} text-slate-200 max-w-full">
+          const tipAttr = escHtml_(c.hint || c.label || "");
+          return `<span title="${tipAttr}" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${t.bg} ${t.border} text-slate-200 max-w-full">
             ${statusBadge(escHtml_(c.badge), c.tone)}
             <span class="truncate">${ownerPrefix}${escHtml_(c.label)}</span>
             ${idJs ? `<button type="button" onclick="ackAction_('${idJs}')" title="Mark done (Undo anytime)" aria-label="Mark ${escHtml_(c.label)} done" class="ml-0.5 px-1.5 py-0.5 rounded bg-slate-900/60 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 font-bold leading-none transition">✓</button>` : ""}
