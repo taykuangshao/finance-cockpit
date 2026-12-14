@@ -2921,9 +2921,11 @@ function renderNetWorthTab(wb) {
   const wfFreePct = Math.min(100 - wfMilestonesPct - wfEmergPct, (Math.max(0, freeToInvest) / wfScale) * 100);
   const wfShortfallPct = freeToInvest < 0 ? Math.max(0, 100 - wfMilestonesPct - wfEmergPct) : 0;
 
-  // Evaluate each committed __WGOAL__ chronologically against its funding source pool + monthly surplus × months remaining
-  let remCash = liveCash;
-  let remYield = liveYield;
+  // Evaluate each committed __WGOAL__ chronologically after reserving Emergency Fund first
+  const emergFromCash = Math.min(liveCash, emergTarget);
+  const emergFromYield = Math.min(liveYield, Math.max(0, emergTarget - emergFromCash));
+  let remCash = Math.max(0, liveCash - emergFromCash);
+  let remYield = Math.max(0, liveYield - emergFromYield);
   let surplusUsed = 0;
   const evaluatedGoals = committedGoals.map(g => {
     const srcLower = String(g.fundingSource || "").toLowerCase();
@@ -3027,10 +3029,11 @@ function renderNetWorthTab(wb) {
   if (topSingleStock && liveEquities > 0) {
     const share = (topSingleStock.valueSgd / liveEquities) * 100;
     if (share >= singleStockCapPct) {
+      const verifiedTag = topSingleStock.verified ? ` • verified ${escHtml_(topSingleStock.verified)}` : "";
       signals.push({
         tone: "warn",
         title: `Single-Stock Concentration: ${escHtml_(topSingleStock.name)} (${share.toFixed(1)}% of Equities)`,
-        body: `<span class="tabular-nums">${fmt0(topSingleStock.valueSgd)} (${(liveLiquid > 0 ? (topSingleStock.valueSgd / liveLiquid) * 100 : 0).toFixed(1)}% of Liquid NW)</span> exceeds ${singleStockCapPct}% cap. ${escHtml_(singleStockPolicy || "Consider trimming gradually into diversified ETFs.")}`
+        body: `<span class="tabular-nums">${fmt0(topSingleStock.valueSgd)} (${(liveLiquid > 0 ? (topSingleStock.valueSgd / liveLiquid) * 100 : 0).toFixed(1)}% of Liquid NW${verifiedTag})</span> exceeds ${singleStockCapPct}% cap. ${escHtml_(singleStockPolicy || "Consider trimming gradually into diversified ETFs.")}`
       });
     }
   }
@@ -3214,7 +3217,10 @@ function renderNetWorthTab(wb) {
 
       ${evaluatedGoals.length ? `
       <div class="space-y-2">
-        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Near-Term Committed Milestones (${evaluatedGoals.length})</div>
+        <div class="flex flex-wrap items-baseline justify-between gap-1">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Near-Term Committed Milestones (${evaluatedGoals.length})</div>
+          ${emergTarget > 0 ? `<span class="text-xs text-slate-400 tabular-nums">Pools shown after reserving ${fmt0(emergTarget)} Emergency Fund</span>` : ""}
+        </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
           ${evaluatedGoals.map(g => `
             <div class="fc-surface-2 border border-slate-800 rounded-lg p-3 space-y-2">
