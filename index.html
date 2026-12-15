@@ -3813,20 +3813,25 @@ function renderCardsTab(wb) {
         active: activeTapMode,
         fullWidthMobile: true,
         options: [
-          { id: "solo",  label: "👤 Solo" },
-          { id: "joint", label: "🏠 Joint (3-Card)" }
+          { id: "solo",     label: "👤 Solo" },
+          { id: "joint",    label: "🏠 Joint" },
+          { id: "overseas", label: "✈️ Overseas" }
         ]
       }) : `<span class="hidden sm:inline text-xs text-slate-400 pr-2 tabular-nums">${latestMonth ? `Latest stmt: <strong class="text-slate-200">${escHtml_(latestMonth)}</strong> • ` : ""}Miles @ <strong class="text-slate-200">${(mileVal * 100).toFixed(2)}¢</strong></span>`}
     </div>`;
 
   /* VIEW A: 📱 STATIC TAP GUIDE (Category chips + static card/rate/cap/min-spend/fallback, no live gauges) */
   if (activeCardView === "tap") {
-    const primaryTap = activeTapMode === "joint"
-      ? allTap.filter(g => g.modes.includes("joint") && !g.modes.includes("one_off"))
-      : allTap.filter(g => g.modes.includes("solo") && !g.modes.includes("one_off"));
-    const benchTap = activeTapMode === "joint"
-      ? allTap.filter(g => g.modes.includes("one_off") && !g.modes.includes("joint"))
-      : allTap.filter(g => g.modes.includes("one_off"));
+    const primaryTap = activeTapMode === "overseas"
+      ? allTap.filter(g => g.modes.includes("overseas"))
+      : (activeTapMode === "joint"
+        ? allTap.filter(g => g.modes.includes("joint") && !g.modes.includes("one_off"))
+        : allTap.filter(g => g.modes.includes("solo") && !g.modes.includes("one_off")));
+    const benchTap = activeTapMode === "overseas"
+      ? []
+      : (activeTapMode === "joint"
+        ? allTap.filter(g => g.modes.includes("one_off") && !g.modes.includes("joint"))
+        : allTap.filter(g => g.modes.includes("one_off")));
 
     if (!primaryTap.length && !benchTap.length) {
       return `${toggleBar}${emptyState({
@@ -3853,6 +3858,26 @@ function renderCardsTab(wb) {
       }">${label}</button>`;
     };
 
+    const formatTapGuideTip_ = tipStr => {
+      const raw = String(tipStr || "").trim();
+      if (!raw) return { inlineHtml: "", legacyTip: "" };
+      const parts = raw.split(/\s*;\s*(?=Don't use for:|Tap here for:)/i).map(s => s.trim()).filter(Boolean);
+      const hasStructured = parts.some(p => /^(Tap here for:|Don't use for:)/i.test(p));
+      if (!hasStructured) return { inlineHtml: "", legacyTip: raw };
+      const lines = parts.map(p => {
+        if (/^Tap here for:/i.test(p)) {
+          const body = p.replace(/^Tap here for:\s*/i, "");
+          return `<div class="text-xs leading-relaxed text-slate-200 break-words"><span class="font-semibold text-emerald-300">✓ Use for:</span> ${escHtml_(body)}</div>`;
+        }
+        if (/^Don't use for:/i.test(p)) {
+          const body = p.replace(/^Don't use for:\s*/i, "");
+          return `<div class="text-xs leading-relaxed text-slate-400 break-words"><span class="font-semibold text-rose-300">✗ Avoid:</span> ${escHtml_(body)}</div>`;
+        }
+        return `<div class="text-xs leading-relaxed text-slate-300 break-words">${escHtml_(p)}</div>`;
+      }).join("");
+      return { inlineHtml: `<div class="space-y-1 pt-1 border-t border-slate-800/70">${lines}</div>`, legacyTip: "" };
+    };
+
     const renderStaticTapCard = (g, idx, total, isBench = false) => {
       const spanCls = cardSpanCls_(idx, total, 3);
       const l4 = last4Of(g.card);
@@ -3865,6 +3890,7 @@ function renderCardsTab(wb) {
         ? g.subCaps.map(sc => `${escHtml_(sc.label)} ${fmt0(sc.cap)}`).join(" · ")
         : "";
       const capLabelAlreadyHasAll = subCapInline && g.subCaps.every(sc => capText.toLowerCase().includes(sc.key.replace(/_/g, " ")) || capText.toLowerCase().includes(sc.key.split("_")[0]));
+      const { inlineHtml, legacyTip } = formatTapGuideTip_(g.tip);
 
       return `
         <div class="${spanCls} bg-slate-900 border ${isBench ? "border-amber-500/25" : "border-slate-800"} rounded-xl p-3.5 space-y-2 shadow-sm shadow-black/25">
@@ -3882,15 +3908,16 @@ function renderCardsTab(wb) {
             </div>
           </div>
           ${subCapInline && !capLabelAlreadyHasAll ? `<div class="text-xs text-slate-400 tabular-nums">Sub-caps: <span class="text-slate-200">${subCapInline}</span></div>` : ""}
+          ${inlineHtml}
           <div class="text-xs text-slate-400 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 pt-1 border-t border-slate-800/70">
             <span>Fallback:</span>
             <strong class="text-slate-200 break-words">${escHtml_(g.fallback)}</strong>
           </div>
-          ${(g.tip || g.subCats || l4) ? `
+          ${(legacyTip || g.subCats || l4) ? `
           <details class="text-xs text-slate-400">
-            <summary class="cursor-pointer hover:text-slate-200 select-none">Rule &amp; categories</summary>
+            <summary class="cursor-pointer hover:text-slate-200 select-none">${legacyTip ? "Rule &amp; categories" : "Card details"}</summary>
             <div class="mt-1.5 space-y-1 text-slate-300 leading-relaxed">
-              ${g.tip ? `<p>${escHtml_(g.tip)}</p>` : ""}
+              ${legacyTip ? `<p>${escHtml_(legacyTip)}</p>` : ""}
               ${g.subCats ? `<div class="text-xs text-slate-400">Categories: ${escHtml_(g.subCats.split("|").filter(Boolean).join(" · "))}</div>` : ""}
               ${l4 ? `<div class="text-xs text-slate-400 tabular-nums">Card ending ${escHtml_(l4)}</div>` : ""}
             </div>
@@ -3899,9 +3926,11 @@ function renderCardsTab(wb) {
     };
 
     const allZeroMinSpend = primaryTap.length > 0 && primaryTap.every(g => Number(g.minSpend || 0) <= 0);
-    const everydaySubtitle = activeTapMode === "joint"
-      ? `🏠 Joint Everyday Core (${primaryTap.length} cards) • Shared monthly routing`
-      : `👤 Everyday Monthly Core (${primaryTap.length} cards) • ${allZeroMinSpend ? "Tap every month — S$0 min-spend risk" : "Normal monthly routine"}`;
+    const everydaySubtitle = activeTapMode === "overseas"
+      ? `✈️ Overseas Travel Pack (${primaryTap.length} cards) • Always choose local currency (never SGD)`
+      : (activeTapMode === "joint"
+        ? `🏠 Joint Everyday Core (${primaryTap.length} cards) • Shared monthly routing`
+        : `👤 Everyday Monthly Core (${primaryTap.length} cards) • ${allZeroMinSpend ? "Tap every month — S$0 min-spend risk" : "Normal monthly routine"}`);
 
     return `
       ${toggleBar}
