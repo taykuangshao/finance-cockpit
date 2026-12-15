@@ -24,6 +24,7 @@
     }
     html, body {
       overscroll-behavior-y: contain;
+      overflow-x: clip;
       -webkit-tap-highlight-color: transparent;
     }
     body {
@@ -45,7 +46,7 @@
     .fc-mobile-nav-pad {
       padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
     }
-    @media (min-width: 640px) {
+    @media (min-width: 768px) {
       .fc-mobile-nav-pad { padding-bottom: 1.5rem; }
     }
     .fc-bottom-bar {
@@ -54,7 +55,7 @@
       -webkit-backdrop-filter: blur(12px);
       padding-bottom: env(safe-area-inset-bottom);
     }
-    @media (min-width: 640px) {
+    @media (min-width: 768px) {
       .fc-bottom-bar {
         background: var(--fc-surface-1);
         backdrop-filter: none;
@@ -111,7 +112,7 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <div id="scopeToggle" class="hidden"></div>
           <button type="button" onclick="setTab_('docs')" id="btnDocs" aria-label="Missing Docs" class="hidden relative min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 whitespace-nowrap transition inline-flex items-center gap-1.5" title="Missing Statements &amp; Policy Docs">📋<span class="hidden sm:inline">Docs</span></button>
           <button type="button" onclick="syncLive(true)" id="btnRefresh" aria-label="Sync live data" class="hidden min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 whitespace-nowrap transition">↻ Sync</button>
@@ -119,10 +120,10 @@
         </div>
       </div>
 
-      <!-- Primary Navigation Tabs (Sticky bottom bar on <640px, single-row pill rail on >=640px) -->
+      <!-- Primary Navigation Tabs (Sticky bottom bar on <768px, single-row pill rail on >=768px) -->
       <div id="navStrip" class="hidden flex items-center justify-between flex-wrap gap-2">
-        <nav id="mainTabs" aria-label="Primary sections" class="fixed bottom-0 inset-x-0 z-40 grid grid-cols-6 border-t border-slate-800 fc-bottom-bar sm:static sm:inset-auto sm:z-auto sm:inline-flex sm:flex-nowrap sm:items-center sm:gap-1 sm:rounded-xl sm:border sm:border-slate-800 sm:p-1 sm:overflow-x-auto sm:max-w-full"></nav>
-        <div id="subControls" class="flex flex-wrap items-center gap-2 w-full sm:w-auto"></div>
+        <nav id="mainTabs" aria-label="Primary sections" class="fixed bottom-0 inset-x-0 z-40 grid grid-cols-6 border-t border-slate-800 fc-bottom-bar md:static md:inset-auto md:z-auto md:inline-flex md:flex-nowrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-800 md:p-1 md:max-w-full"></nav>
+        <div id="subControls" class="flex flex-wrap items-center gap-2 w-full md:w-auto"></div>
       </div>
     </header>
 
@@ -258,7 +259,7 @@ function sectionCard({ title = "", subtitle = "", rightHtml = "", bodyHtml = "",
           ${title ? `<h2 class="text-sm font-semibold text-slate-100">${title}</h2>` : ""}
           ${subtitle ? `<p class="text-xs text-slate-400 mt-0.5">${subtitle}</p>` : ""}
         </div>
-        ${rightHtml ? `<div class="flex flex-wrap items-center gap-2 shrink-0">${rightHtml}</div>` : ""}
+        ${rightHtml ? `<div class="flex flex-wrap items-center gap-2 max-w-full min-w-0">${rightHtml}</div>` : ""}
       </div>` : ""}
       ${bodyHtml}
     </section>`;
@@ -373,11 +374,11 @@ function segmentedControl({
     ? "grid grid-cols-2 sm:inline-flex w-full sm:w-auto"
     : "inline-flex flex-wrap";
   return `
-    <div ${id ? `id="${escHtml_(id)}"` : ""} role="tablist" aria-label="${escHtml_(ariaLabel)}" class="${wrapCls} bg-slate-950 border border-slate-800 rounded-xl p-1 gap-1 ${className}">
+    <div ${id ? `id="${escHtml_(id)}"` : ""} role="tablist" aria-label="${escHtml_(ariaLabel)}" class="${wrapCls} max-w-full bg-slate-950 border border-slate-800 rounded-xl p-1 gap-1 ${className}">
       ${options.map(opt => {
         const isActive = opt.id === active;
         const valJs = String(opt.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-        const btnCls = `${hCls} rounded-lg text-xs font-semibold transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+        const btnCls = `${hCls} min-w-0 rounded-lg text-xs font-semibold transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
           isActive
             ? "bg-sky-700 text-white shadow-sm"
             : "text-slate-300 hover:text-white hover:bg-slate-800/70"
@@ -842,6 +843,7 @@ function renderHeaderControls(wb) {
     ariaLabel: "Account scope",
     onClickFn: "setScope_",
     active: selectedScope,
+    className: "flex-nowrap",
     options: [
       { id: "personal",  label: `${userSvg}<span>Personal</span>` },
       { id: "household", label: `${homeSvg}<span>Household</span>` }
@@ -878,6 +880,8 @@ function renderHeaderControls(wb) {
     .filter(r => r.shortName === "__INVTHESIS__" && String(r.bonusRate || "").trim().toLowerCase() === "exit")
     .length;
 
+  // Mobile-First Contract: keep at most 6 primary tabs in #mainTabs so the mobile bottom bar never scrolls or wraps.
+  // Secondary utility views (like Missing Docs) live in the top header (#btnDocs) or as sub-tabs.
   const tabs = [
     { id: "nw",     icon: "📊", short: "Wealth", full: "Wealth" },
     { id: "inv",    icon: "📈", short: "Invest", full: `Investments${invActionCount > 0 ? ` (${invActionCount})` : ""}`, badgeCount: invActionCount },
@@ -890,13 +894,13 @@ function renderHeaderControls(wb) {
   tabsEl.innerHTML = tabs.map(t => {
     const isAct = activeTab === t.id;
     return `
-      <button type="button" data-tab="${t.id}" onclick="setTab_('${t.id}')"${isAct ? ' aria-current="page"' : ""} aria-label="${escHtml_(t.full)}" class="relative min-h-[52px] sm:min-h-[44px] px-1 py-1.5 sm:px-3 sm:py-2 rounded-lg text-xs font-semibold transition flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 whitespace-nowrap shrink-0 ${
-        isAct ? "bg-sky-700 text-white shadow-sm" : "text-slate-300 hover:text-white sm:hover:bg-slate-800/70"
+      <button type="button" data-tab="${t.id}" onclick="setTab_('${t.id}')"${isAct ? ' aria-current="page"' : ""} aria-label="${escHtml_(t.full)}" class="relative min-w-0 w-full md:w-auto overflow-hidden min-h-[52px] md:min-h-[44px] px-1 py-1.5 md:px-3 md:py-2 rounded-lg text-xs font-semibold transition flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-1.5 whitespace-nowrap md:shrink-0 ${
+        isAct ? "bg-sky-700 text-white shadow-sm" : "text-slate-300 hover:text-white md:hover:bg-slate-800/70"
       }">
-        <span class="text-base sm:text-xs leading-none" aria-hidden="true">${t.icon}</span>
-        <span class="sm:hidden text-[11px] font-semibold leading-tight">${t.short}</span>
-        <span class="hidden sm:inline">${t.full}</span>
-        ${t.badgeCount > 0 ? `<span class="sm:hidden absolute top-1 right-2 px-1.5 rounded-full text-[11px] font-bold leading-4 ${isAct ? "bg-rose-700 text-white" : "bg-rose-500/25 text-rose-300"}">${t.badgeCount}</span>` : ""}
+        <span class="text-base md:text-xs leading-none" aria-hidden="true">${t.icon}</span>
+        <span class="md:hidden text-[11px] font-semibold leading-tight truncate max-w-full">${t.short}</span>
+        <span class="hidden md:inline">${t.full}</span>
+        ${t.badgeCount > 0 ? `<span class="md:hidden absolute top-1 right-1 px-1.5 rounded-full text-[10px] font-bold leading-4 ${isAct ? "bg-rose-700 text-white" : "bg-rose-500/25 text-rose-300"}">${t.badgeCount}</span>` : ""}
       </button>`;
   }).join("");
 
@@ -5901,7 +5905,7 @@ function renderInsuranceTab(wb) {
   return `
     <!-- Unified Compact Toolbar (Owner + Active Today / If Left Job Mode) + Deadline Chips -->
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-3 sm:p-4 space-y-2.5 shadow-sm shadow-black/25">
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
         ${segmentedControl({
           ariaLabel: "Insurance owner view",
           onClickFn: "setInsOwner_",

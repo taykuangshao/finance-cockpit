@@ -19,6 +19,8 @@ CANONICAL_FILES = {
     "icon.svg",
     ".agents/environment.json",
     ".githooks/pre-push",
+    ".githooks/check_mobile.py",
+    ".github/workflows/mobile-check.yml",
 }
 
 PRIVACY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -80,6 +82,13 @@ def main() -> int:
         return 1
 
     print(f"✅ PWA hygiene & privacy gate passed ({len(tracked)} canonical files, 0 PII matches).")
+
+    mobile_gate = REPO_ROOT / ".githooks" / "check_mobile.py"
+    if mobile_gate.is_file():
+        res = subprocess.run([sys.executable, str(mobile_gate)], cwd=str(REPO_ROOT))
+        if res.returncode != 0:
+            return res.returncode
+
     return 0
 
 
