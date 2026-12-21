@@ -1942,7 +1942,7 @@ function collectNextActions_(wb) {
   return collectNextActionsWithState_(wb).active;
 }
 
-/* Live Trip Spend Card (powered by Bridge.gs 15-min Gmail sync + __TRIPCFG__ rows) */
+/* Live Trip Spend Card (powered by Bridge.gs daily 12am SGT Gmail sync + __TRIPCFG__ rows) */
 function renderLiveTripCard_(wb) {
   const rows = Array.isArray(wb.liveTripLedger) ? wb.liveTripLedger : [];
   const tripCfgs = (wb.cardRules || [])
@@ -2102,7 +2102,7 @@ function renderLiveTripCard_(wb) {
         </details>` : ""}
 
       <p class="text-xs text-slate-400 leading-relaxed">
-        Live total updates every 15 min from MariBank, Trust ATM &amp; Grab emails. UOB &amp; other cards appear after monthly statement sync, which reconciles provisional rows automatically.
+        Live total updates daily at 12am SGT (or on demand) from MariBank, Trust ATM &amp; Grab emails. UOB &amp; other cards appear after monthly statement sync, which reconciles provisional rows automatically.
       </p>
     </div>`;
 }
