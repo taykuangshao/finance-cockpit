@@ -5,11 +5,15 @@ on:
     branches: [main]
     paths:
       - "index.html"
+      - "styles.css"
+      - "js/**"
       - ".githooks/**"
       - ".github/workflows/mobile-check.yml"
   pull_request:
     paths:
       - "index.html"
+      - "styles.css"
+      - "js/**"
       - ".githooks/**"
       - ".github/workflows/mobile-check.yml"
 
