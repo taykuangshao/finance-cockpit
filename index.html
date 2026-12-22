@@ -215,7 +215,8 @@ function escHtml_(s) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /* 0. Shared Design Tokens & UI Component Helpers */
@@ -377,13 +378,12 @@ function segmentedControl({
     <div ${id ? `id="${escHtml_(id)}"` : ""} role="tablist" aria-label="${escHtml_(ariaLabel)}" class="${wrapCls} max-w-full bg-slate-950 border border-slate-800 rounded-xl p-1 gap-1 ${className}">
       ${options.map(opt => {
         const isActive = opt.id === active;
-        const valJs = String(opt.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
         const btnCls = `${hCls} min-w-0 rounded-lg text-xs font-semibold transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
           isActive
             ? "bg-sky-700 text-white shadow-sm"
             : "text-slate-300 hover:text-white hover:bg-slate-800/70"
         } ${fullWidthMobile ? "flex-1 sm:flex-initial" : ""}`;
-        return `<button type="button" role="tab" aria-selected="${isActive ? "true" : "false"}"${opt.ariaLabel ? ` aria-label="${escHtml_(opt.ariaLabel)}"` : ""} data-seg="${escHtml_(opt.id)}" onclick="${onClickFn}('${valJs}')" class="${btnCls}">${opt.label}${opt.badgeHtml || ""}</button>`;
+        return `<button type="button" role="tab" aria-selected="${isActive ? "true" : "false"}"${opt.ariaLabel ? ` aria-label="${escHtml_(opt.ariaLabel)}"` : ""} data-seg="${escHtml_(opt.id)}" onclick="${onClickFn}(this.dataset.seg)" class="${btnCls}">${opt.label}${opt.badgeHtml || ""}</button>`;
       }).join("")}
     </div>`;
 }
@@ -669,8 +669,12 @@ async function syncLive(manual) {
   if (!PAYLOAD) renderSyncSkeleton_();
 
   try {
-    const sep = bridge.includes("?") ? "&" : "?";
-    const resp = await fetch(`${bridge}${sep}token=${encodeURIComponent(token)}`, { method: "GET", redirect: "follow" });
+    const resp = await fetch(bridge, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ op: "sync", token }),
+      redirect: "follow"
+    });
     const json = await resp.json();
     if (!json || !json.ok) {
       throw new Error((json && json.error) || "Bridge returned an error");
@@ -1966,7 +1970,7 @@ async function submitLiveTripCharge_(tripId, tripName) {
 
   const nativeAmount = parseFloat(amtEl ? amtEl.value : "");
   if (!Number.isFinite(nativeAmount) || nativeAmount <= 0) {
-    showToast_("Enter a valid amount greater than 0.", "warn");
+    showToast("Enter a valid amount greater than 0.", "warn");
     if (amtEl) amtEl.focus();
     return;
   }
@@ -2000,7 +2004,7 @@ async function submitLiveTripCharge_(tripId, tripName) {
       : (/Unsupported op/i.test(res.error || "")
         ? "Paste latest Bridge.gs & Deploy → New version once to enable + Add Charge."
         : `Could not save charge (${res.error || "network error"}).`);
-    showToast_(errMsg, "warn");
+    showToast(errMsg, "warn");
     return;
   }
 
@@ -2012,7 +2016,7 @@ async function submitLiveTripCharge_(tripId, tripName) {
   }
   liveTripFormOpen_ = false;
   renderApp();
-  showToast_(`Added ${source} charge (${fmt(res.data.row.amountSgd)}) to ${tripName}.`, "good");
+  showToast(`Added ${source} charge (${fmt(res.data.row.amountSgd)}) to ${tripName}.`, "good");
 }
 
 async function deleteLiveTripCharge_(msgId) {
@@ -2035,10 +2039,10 @@ async function deleteLiveTripCharge_(msgId) {
       try { localStorage.setItem(LS_CACHE, JSON.stringify(PAYLOAD)); } catch (e) {}
       renderApp();
     }
-    showToast_(`Could not remove charge (${res.error || "offline"}).`, "warn");
+    showToast(`Could not remove charge (${res.error || "offline"}).`, "warn");
     return;
   }
-  showToast_("Removed manual charge.", "info");
+  showToast("Removed manual charge.", "info");
 }
 
 /* Live Trip Spend Card (powered by Bridge.gs daily 12am SGT Gmail sync + __TRIPCFG__ rows) */
@@ -3665,7 +3669,7 @@ function renderNetWorthTab(wb) {
                   <div class="flex items-center justify-between gap-2">
                     <span class="font-medium text-slate-200 flex items-center gap-1.5 min-w-0">
                       <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${m.color}"></span>
-                      <span class="truncate">${m.name.split(" (")[0]}</span>
+                      <span class="truncate">${escHtml_(m.name.split(" (")[0])}</span>
                     </span>
                     <strong class="tabular-nums shrink-0">${fmt0(m.val)} (${pct.toFixed(1)}%)</strong>
                   </div>
@@ -4104,8 +4108,8 @@ function renderCardsTab(wb) {
         urgentItems.push({
           tone: r.expDays <= 30 ? "bad" : "warn",
           tag: r.expDays < 0 ? "EXPIRED?" : `Expires in ${r.expDays}d`,
-          title: `${r.program} — ${val}`,
-          detail: `${r.note || `Statement expiry ${r.expiry}`}. Convert or redeem before deadline.`
+          title: `${escHtml_(r.program)} — ${val}`,
+          detail: `${escHtml_(r.note || `Statement expiry ${r.expiry}`)}. Convert or redeem before deadline.`
         });
       }
     });
@@ -5958,7 +5962,6 @@ function renderInsuranceTab(wb) {
             </thead>
             <tbody>
               ${profiles.map(pr => {
-                const escOwner = String(pr.owner).replace(/'/g, "\\'");
                 return `
                   <tr class="border-b border-slate-800/70 hover:bg-slate-800/30">
                     <td class="py-2.5 pr-3 font-bold text-slate-100 whitespace-nowrap">👤 ${escHtml_(pr.owner)}</td>
@@ -5968,7 +5971,7 @@ function renderInsuranceTab(wb) {
                     <td class="py-2.5 px-2">${cellFor(pr, "death")}</td>
                     <td class="py-2.5 pl-2 text-right whitespace-nowrap">
                       ${pr.hasPolicies
-                        ? `<button type="button" onclick="setInsOwner_('${escOwner}')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold transition">Open 2×2 →</button>`
+                        ? `<button type="button" data-owner="${escHtml_(pr.owner)}" onclick="setInsOwner_(this.dataset.owner)" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold transition">Open 2×2 →</button>`
                         : `<button type="button" onclick="setTab_('docs')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold transition">Onboarding →</button>`}
                     </td>
                   </tr>`;
@@ -5980,13 +5983,12 @@ function renderInsuranceTab(wb) {
         <!-- Mobile Partner Cards -->
         <div class="md:hidden space-y-2.5">
           ${profiles.map(pr => {
-            const escOwner = String(pr.owner).replace(/'/g, "\\'");
             return `
               <div class="rounded-lg fc-surface-2 border border-slate-800 p-3 space-y-2 text-xs">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-bold text-slate-100">👤 ${escHtml_(pr.owner)}</span>
                   ${pr.hasPolicies
-                    ? `<button type="button" onclick="setInsOwner_('${escOwner}')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 text-sky-300 font-semibold">Open 2×2 →</button>`
+                    ? `<button type="button" data-owner="${escHtml_(pr.owner)}" onclick="setInsOwner_(this.dataset.owner)" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 text-sky-300 font-semibold">Open 2×2 →</button>`
                     : `<button type="button" onclick="setTab_('docs')" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 font-semibold">Onboarding →</button>`}
                 </div>
                 <div class="grid grid-cols-2 gap-2.5 pt-1.5 border-t border-slate-800/70">

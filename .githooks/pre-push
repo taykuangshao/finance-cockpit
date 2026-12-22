@@ -27,6 +27,10 @@ PRIVACY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Google Drive / Sheet ID", re.compile(r"\b1[A-Za-z0-9_-]{31,45}\b")),
     ("Apps Script Deployment ID", re.compile(r"script\.google\.com/macros/s/AKfy[A-Za-z0-9_-]+")),
     ("Hardcoded Card Last-4", re.compile(r'last4\s*:\s*["\']\d{4}["\']')),
+    ("Credit Card PAN (16-digit)", re.compile(r"\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2})[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b")),
+    ("SG NRIC/FIN", re.compile(r"\b[STFGM]\d{7}[A-Z]\b")),
+    ("IBKR Account ID", re.compile(r"\bU\d{7,8}\b")),
+    ("Personal Email Address", re.compile(r"\b[A-Za-z0-9._%+-]+@(?:gmail|yahoo|outlook|hotmail|icloud)\.[A-Za-z]{2,}\b", re.IGNORECASE)),
 ]
 
 # One-way SHA-256 hashes of normalized personal names (no plain-text PII in repo)
