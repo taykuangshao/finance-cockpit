@@ -624,7 +624,9 @@ function renderActiveTripCards_(wb) {
           currency: String(t.currency || "").trim().toUpperCase(),
           budgetSgd: Number(t.budgetSgd || 0),
           bookings: String(t.bookings || "").trim(),
-          note: String(t.note || "").trim()
+          note: String(t.note || "").trim(),
+          expenseSheetUrl: String(t.expenseSheetUrl || "").trim(),
+          expenseSheet: (t.expenseSheet && !t.expenseSheet.error) ? t.expenseSheet : null
         }))
     : (wb.cardRules || [])
         .filter(r => r.shortName === "__TRIPCFG__")
@@ -637,7 +639,9 @@ function renderActiveTripCards_(wb) {
           currency: String(r.bonusRate || "").trim().toUpperCase(),
           budgetSgd: Number(r.minSpend || 0),
           bookings: "",
-          note: String(r.rule || "").trim()
+          note: String(r.rule || "").trim(),
+          expenseSheetUrl: "",
+          expenseSheet: null
         }));
 
   const todayIso = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -748,10 +752,14 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
     .filter(r => r.status !== "reconciled")
     .reduce((s, r) => s + Number(r.amountSgd || 0), 0);
 
+  const exp = chosen.expenseSheet;
+  const hasExpSot = Boolean(exp && Array.isArray(exp.items));
+  const expItems = hasExpSot ? exp.items : [];
   const preBookedTotal = stmtTripTotal + unrecBookingTotal;
-  const allInTotal = stmtTripTotal > 0
+  const fallbackTotal = stmtTripTotal > 0
     ? (stmtTripTotal + unrecBookingTotal + unrecOnTripTotal)
     : (unrecBookingTotal + onTripTotal);
+  const allInTotal = hasExpSot ? Number(exp.totalSgd || 0) : fallbackTotal;
 
   let elapsedDays = 1;
   let totalDays = 1;
@@ -767,15 +775,21 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
   const dailyPace = onTripTotal / elapsedDays;
 
   const bySource = {};
-  if (stmtTripTotal > 0) {
-    bySource["Pre-Booked / Stmt"] = { source: "Pre-Booked / Stmt", total: stmtTripTotal, count: stmtTripRows.length };
+  if (hasExpSot && exp.byCategory) {
+    Object.entries(exp.byCategory).forEach(([cat, amt]) => {
+      if (Number(amt || 0) > 0) bySource[cat] = { source: cat, total: Number(amt), count: expItems.filter(it => it.category === cat && String(it.status || "").toLowerCase() !== "planned").length };
+    });
+  } else {
+    if (stmtTripTotal > 0) {
+      bySource["Pre-Booked / Stmt"] = { source: "Pre-Booked / Stmt", total: stmtTripTotal, count: stmtTripRows.length };
+    }
+    tripRows.forEach(r => {
+      const src = r.source || "Other";
+      if (!bySource[src]) bySource[src] = { source: src, total: 0, count: 0 };
+      bySource[src].total += Number(r.amountSgd || 0);
+      bySource[src].count += 1;
+    });
   }
-  tripRows.forEach(r => {
-    const src = r.source || "Other";
-    if (!bySource[src]) bySource[src] = { source: src, total: 0, count: 0 };
-    bySource[src].total += Number(r.amountSgd || 0);
-    bySource[src].count += 1;
-  });
   const sourcePills = Object.values(bySource).sort((a, b) => b.total - a.total);
 
   const hasBudget = chosen.budgetSgd > 0;
@@ -796,8 +810,9 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
   }
 
   const statusPill_ = st => {
-    if (st === "reconciled") return statusBadge("Reconciled", "good");
-    if (st === "unmatched") return statusBadge("Unmatched", "warn");
+    const sl = String(st || "").toLowerCase();
+    if (sl === "reconciled" || sl === "booked") return statusBadge(sl === "booked" ? "Booked" : "Reconciled", "good");
+    if (sl === "unmatched" || sl === "planned") return statusBadge(sl === "planned" ? "Planned" : "Unmatched", "warn");
     return statusBadge("Provisional", "info");
   };
 
@@ -811,6 +826,25 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
     ? statusBadge(`Live · Day ${elapsedDays}/${totalDays}`, "info")
     : (isUpcoming ? statusBadge("Booked", "good") : statusBadge("Returned · Awaiting Statement", "warn"));
 
+  const settlementHtml = (hasExpSot && (exp.ksPaid > 0 || exp.mlPaid > 0 || exp.togetherPaid > 0)) ? (() => {
+    const net = Number(exp.mlOwesKs || 0);
+    const netBadge = Math.abs(net) < 0.5
+      ? `<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-semibold">Settled ✓</span>`
+      : (net > 0
+        ? `<span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 font-semibold tabular-nums">ML owes KS ${fmt(net)}</span>`
+        : `<span class="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/35 font-semibold tabular-nums">KS owes ML ${fmt(Math.abs(net))}</span>`);
+    return `
+      <div class="rounded-lg fc-surface-2 border border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300 tabular-nums">
+          <span class="font-semibold text-slate-200">2/3–1/3 Split</span>
+          <span>KS paid <strong class="text-slate-100">${fmt(exp.ksPaid)}</strong></span>
+          <span>ML paid <strong class="text-slate-100">${fmt(exp.mlPaid)}</strong></span>
+          ${exp.togetherPaid > 0 ? `<span>Together <strong class="text-slate-100">${fmt(exp.togetherPaid)}</strong></span>` : ""}
+        </div>
+        ${netBadge}
+      </div>`;
+  })() : "";
+
   return `
     <div class="bg-slate-900 border ${borderCls} rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -822,6 +856,7 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
           ${chosen.startDate && chosen.endDate ? `<span class="tabular-nums">${escHtml_(chosen.startDate)} → ${escHtml_(chosen.endDate)}</span>` : ""}
           ${headerBadge}
           ${unmCount > 0 ? statusBadge(`${unmCount} Unmatched`, "warn") : ""}
+          ${chosen.expenseSheetUrl ? `<a href="${escHtml_(chosen.expenseSheetUrl)}" target="_blank" rel="noopener" class="min-h-[34px] inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs font-semibold transition">Expense Sheet ↗</a>` : ""}
           <button type="button" data-trip-id="${escHtml_(chosen.id || "__default__")}" onclick="toggleLiveTripForm_(this.dataset.tripId)" class="min-h-[34px] px-2.5 py-1 rounded-lg ${formOpen ? "bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700" : "bg-emerald-700 hover:bg-emerald-600 text-white"} text-xs font-semibold transition">
             ${formOpen ? "Close" : "+ Add Charge"}
           </button>
@@ -859,17 +894,19 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         ${kpi({
-          label: isUpcoming ? "Pre-Booked / Tagged" : (preBookedTotal > 0 ? "All-In Trip Total" : "Live Spent So Far"),
+          label: hasExpSot ? "2-Pax Trip Spend (Sheet SOT)" : (isUpcoming ? "Pre-Booked / Tagged" : (preBookedTotal > 0 ? "All-In Trip Total" : "Live Spent So Far")),
           value: fmt(allInTotal),
-          sub: isUpcoming
-            ? ((tripRows.length || stmtTripRows.length)
-              ? `${stmtTripRows.length} stmt • ${tripRows.length} live logged`
-              : "Awaiting statement or manual pre-bookings")
-            : (preBookedTotal > 0
-              ? `Pre-booked ${fmt0(preBookedTotal)} + On-trip ${fmt0(stmtTripTotal > 0 ? unrecOnTripTotal : onTripTotal)} (${provCount} live)`
-              : (tripRows.length
-                ? `${tripRows.length} item${tripRows.length === 1 ? "" : "s"} (${provCount} live${recCount ? ` • ${recCount} matched` : ""})`
-                : "No live emails or manual charges yet")),
+          sub: hasExpSot
+            ? `${exp.bookedCount} booked item${exp.bookedCount === 1 ? "" : "s"}${exp.plannedSgd > 0 ? ` • +${fmt0(exp.plannedSgd)} planned` : ""}`
+            : (isUpcoming
+              ? ((tripRows.length || stmtTripRows.length)
+                ? `${stmtTripRows.length} stmt • ${tripRows.length} live logged`
+                : "Awaiting statement or manual pre-bookings")
+              : (preBookedTotal > 0
+                ? `Pre-booked ${fmt0(preBookedTotal)} + On-trip ${fmt0(stmtTripTotal > 0 ? unrecOnTripTotal : onTripTotal)} (${provCount} live)`
+                : (tripRows.length
+                  ? `${tripRows.length} item${tripRows.length === 1 ? "" : "s"} (${provCount} live${recCount ? ` • ${recCount} matched` : ""})`
+                  : "No live emails or manual charges yet"))),
           tone: "good"
         })}
         ${isUpcoming ? kpi({
@@ -895,6 +932,8 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
         })}
       </div>
 
+      ${settlementHtml}
+
       ${hasBudget ? progressBar({ pct: budgetPct, tone: budgetTone, height: "h-2" }) : ""}
 
       ${sourcePills.length ? `
@@ -905,13 +944,31 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
             </span>`).join("")}
         </div>` : ""}
 
-      ${(tripRows.length || stmtTripRows.length) ? `
+      ${(expItems.length || tripRows.length || stmtTripRows.length) ? `
         <details class="border-t border-slate-800/80 pt-2">
           <summary class="cursor-pointer text-xs font-semibold text-sky-300 hover:text-sky-200 select-none">
-            View ${tripRows.length} live item${tripRows.length === 1 ? "" : "s"}${stmtTripRows.length ? ` + ${stmtTripRows.length} statement pre-booked` : ""}
+            View ${expItems.length ? `${expItems.length} sheet item${expItems.length === 1 ? "" : "s"}` : `${tripRows.length} live item${tripRows.length === 1 ? "" : "s"}`}${!expItems.length && stmtTripRows.length ? ` + ${stmtTripRows.length} statement pre-booked` : (expItems.length && tripRows.length ? ` • ${tripRows.length} live tap${tripRows.length === 1 ? "" : "s"}` : "")}
           </summary>
           <div class="mt-2 divide-y divide-slate-800/70 max-h-64 overflow-y-auto">
-            ${tripRows.map(r => `
+            ${expItems.map(it => `
+              <div class="py-2 flex items-start justify-between gap-2 text-xs">
+                <div class="min-w-0 space-y-0.5">
+                  <div class="font-medium text-slate-100 break-words">${escHtml_(it.item)}</div>
+                  <div class="flex flex-wrap items-center gap-1.5 text-slate-400">
+                    ${it.date ? `<span>${escHtml_(it.date)}</span><span>•</span>` : ""}
+                    <span>${escHtml_(it.payer)}</span>
+                    ${it.category ? `<span>• ${escHtml_(it.category)}</span>` : ""}
+                    ${it.card ? `<span>• ${escHtml_(it.card)}</span>` : ""}
+                    ${it.ref ? `<span>• ${escHtml_(it.ref)}</span>` : ""}
+                    ${it.currency && it.currency !== "SGD" ? `<span>• ${escHtml_(it.currency)} ${Number(it.nativeAmount || 0).toLocaleString("en-SG", { maximumFractionDigits: 2 })}</span>` : ""}
+                  </div>
+                </div>
+                <div class="text-right tabular-nums space-y-1 shrink-0">
+                  <div class="font-semibold text-slate-100">${fmt(it.sgd)}</div>
+                  <div>${statusPill_(it.status)}</div>
+                </div>
+              </div>`).join("")}
+            ${!expItems.length ? tripRows.map(r => `
               <div class="py-2 flex items-start justify-between gap-2 text-xs">
                 <div class="min-w-0 space-y-0.5">
                   <div class="font-medium text-slate-100 break-words">${escHtml_(r.merchant || r.source)}</div>
@@ -929,8 +986,8 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
                     ${String(r.msgId || "").startsWith("manual_") ? `<button type="button" data-msg-id="${escHtml_(r.msgId)}" onclick="deleteLiveTripCharge_(this.dataset.msgId)" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-900/70 text-slate-300 hover:text-rose-200 text-xs transition" title="Remove manual charge">✕</button>` : ""}
                   </div>
                 </div>
-              </div>`).join("")}
-            ${stmtTripRows.map(t => `
+              </div>`).join("") : ""}
+            ${!expItems.length ? stmtTripRows.map(t => `
               <div class="py-2 flex items-start justify-between gap-2 text-xs">
                 <div class="min-w-0 space-y-0.5">
                   <div class="font-medium text-slate-100 break-words">${escHtml_(t.desc || t.subHabit)}</div>
@@ -944,7 +1001,7 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
                   <div class="font-semibold text-slate-100">${fmt(t.amount)}</div>
                   <div>${statusBadge("Statement", "good")}</div>
                 </div>
-              </div>`).join("")}
+              </div>`).join("") : ""}
           </div>
         </details>` : ""}
 
