@@ -77,13 +77,10 @@ function renderTravelTab(wb) {
           note: String(r.rule || "").trim()
         }));
 
-  const liveTripHtml = renderLiveTripCard_(wb);
+  const activeTripCardsHtml = renderActiveTripCards_(wb);
   const txAllClean = (wb.transactions || []).filter(t => String(t.costType || "") !== "Excluded");
   const tripsSectionHtml = renderTravelTripsSection_(txAllClean);
 
-  const bookedTrips = allTrips
-    .filter(t => String(t.stage || "").toLowerCase() === "booked")
-    .sort((a, b) => String(a.startDate || "9999").localeCompare(String(b.startDate || "9999")));
   const completedTrips = allTrips
     .filter(t => String(t.stage || "").toLowerCase() === "completed")
     .sort((a, b) => String(b.endDate || b.startDate || "").localeCompare(String(a.endDate || a.startDate || "")));
@@ -96,36 +93,6 @@ function renderTravelTab(wb) {
       return (sh === pfx || sh.startsWith(pfx + " ") || sh.startsWith(pfx + "•")) ? s + Number(t.amount || 0) : s;
     }, 0);
   };
-
-  const bookedOverviewHtml = bookedTrips.length ? `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5 shadow-sm shadow-black/25">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold text-slate-100">🗓️ Booked &amp; Active Trips</h2>
-        <span class="text-xs text-slate-400">Managed in the Personal Finance Trips tab</span>
-      </div>
-      <div class="grid ${cardGridCols_(bookedTrips.length, 2)} gap-2.5">
-        ${bookedTrips.map(t => {
-          const meta = tripStageMeta_(t.stage, t.startDate, t.endDate);
-          const tagged = tripSpendTotal_(t.name);
-          return `
-          <div class="rounded-xl fc-surface-2 border ${meta.key === "live" ? "border-sky-500/45" : (meta.key === "returned" ? "border-amber-500/35" : "border-emerald-500/35")} p-3.5 text-xs space-y-1.5 min-w-0">
-            <div class="flex flex-wrap items-start justify-between gap-1.5">
-              <div class="min-w-0">
-                <div class="text-sm font-bold text-slate-100 break-words">${escHtml_(t.name)}</div>
-                <div class="text-xs text-slate-400 tabular-nums">${escHtml_(t.startDate)}${t.endDate ? ` → ${escHtml_(t.endDate)}` : ""}${t.currency ? ` · ${escHtml_(t.currency)}` : ""}</div>
-              </div>
-              ${renderStageChip_(meta)}
-            </div>
-            ${t.bookings ? `<div class="text-xs text-emerald-300 font-medium break-words">Ref: ${escHtml_(t.bookings)}</div>` : ""}
-            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-slate-400 tabular-nums">
-              <span>${t.budgetSgd > 0 ? `Budget: <strong class="text-slate-200">${fmt0(t.budgetSgd)}</strong>` : "No budget cap set"}</span>
-              <span>Tagged stmt: <strong class="text-slate-200">${fmt0(tagged)}</strong></span>
-            </div>
-            ${t.note ? `<div class="text-xs text-slate-400 leading-snug pt-1.5 border-t border-slate-800/70 break-words">${escHtml_(t.note)}</div>` : ""}
-          </div>`;
-        }).join("")}
-      </div>
-    </div>` : "";
 
   const pastArchiveHtml = completedTrips.length ? `
     <details class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm shadow-black/25">
@@ -151,8 +118,8 @@ function renderTravelTab(wb) {
       </div>
     </details>` : "";
 
-  const hasTripsData = Boolean(liveTripHtml || bookedOverviewHtml || tripsSectionHtml || pastArchiveHtml);
-  const currentView = activeTravelView || (liveTripHtml ? "trips" : "miles");
+  const hasTripsData = Boolean(activeTripCardsHtml || tripsSectionHtml || pastArchiveHtml);
+  const currentView = activeTravelView || (activeTripCardsHtml ? "trips" : "miles");
 
   const viewToggle = `
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -172,8 +139,7 @@ function renderTravelTab(wb) {
   if (currentView === "trips") {
     return `
       ${viewToggle}
-      ${liveTripHtml}
-      ${bookedOverviewHtml}
+      ${activeTripCardsHtml}
       ${tripsSectionHtml}
       ${pastArchiveHtml}
       ${!hasTripsData ? emptyState({

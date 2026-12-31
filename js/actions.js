@@ -509,13 +509,14 @@ function collectNextActions_(wb) {
   return collectNextActionsWithState_(wb).active;
 }
 
-let liveTripFormOpen_ = false;
+let openTripFormId_ = null;
 let liveTripSubmitting_ = false;
 
-function toggleLiveTripForm_() {
-  liveTripFormOpen_ = !liveTripFormOpen_;
+function toggleLiveTripForm_(tripId) {
+  const key = String(tripId || "").trim() || "__default__";
+  openTripFormId_ = (openTripFormId_ === key) ? null : key;
   renderApp();
-  if (liveTripFormOpen_) {
+  if (openTripFormId_) {
     setTimeout(() => {
       const el = document.getElementById("ltInpAmt");
       if (el) el.focus();
@@ -577,7 +578,7 @@ async function submitLiveTripCharge_(tripId, tripName) {
     wb.liveTripLedger.push(res.data.row);
     try { localStorage.setItem(LS_CACHE, JSON.stringify(PAYLOAD)); } catch (e) {}
   }
-  liveTripFormOpen_ = false;
+  openTripFormId_ = null;
   renderApp();
   showToast(`Added ${source} charge (${fmt(res.data.row.amountSgd)}) to ${tripName}.`, "good");
 }
@@ -608,8 +609,8 @@ async function deleteLiveTripCharge_(msgId) {
   showToast("Removed manual charge.", "info");
 }
 
-/* Live Trip Spend Card (powered by Bridge.gs daily 12am SGT Gmail sync + __TRIPCFG__ rows) */
-function renderLiveTripCard_(wb) {
+/* Unified Active & Booked Trip Cards (sorted closest-to-today on top; powered by Trips tab + Live Trip Ledger) */
+function renderActiveTripCards_(wb) {
   const rows = Array.isArray(wb.liveTripLedger) ? wb.liveTripLedger : [];
   const tripCfgs = (Array.isArray(wb.trips) && wb.trips.length)
     ? wb.trips
@@ -622,6 +623,7 @@ function renderLiveTripCard_(wb) {
           endDate: String(t.endDate || "").trim(),
           currency: String(t.currency || "").trim().toUpperCase(),
           budgetSgd: Number(t.budgetSgd || 0),
+          bookings: String(t.bookings || "").trim(),
           note: String(t.note || "").trim()
         }))
     : (wb.cardRules || [])
@@ -634,37 +636,87 @@ function renderLiveTripCard_(wb) {
           endDate: String(r.rewardType || "").trim(),
           currency: String(r.bonusRate || "").trim().toUpperCase(),
           budgetSgd: Number(r.minSpend || 0),
+          bookings: "",
           note: String(r.rule || "").trim()
         }));
 
   const todayIso = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const todayMs = Date.parse(todayIso + "T00:00:00Z");
+  const msDay = 86400000;
   const shiftIso_ = (iso, days) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return "";
     const d = new Date(iso + "T00:00:00Z");
     d.setUTCDate(d.getUTCDate() + days);
     return d.toISOString().slice(0, 10);
   };
 
-  // 1. Prefer an active trip window today [start - 1d, end + 2d]
-  let chosen = tripCfgs.find(t => t.startDate && t.endDate && todayIso >= shiftIso_(t.startDate, -1) && todayIso <= shiftIso_(t.endDate, 2)) || null;
-  let isActiveNow = !!chosen;
+  // Include every Booked trip, plus any trip that still has provisional/unmatched ledger rows
+  const byId = new Map();
+  tripCfgs.forEach(t => {
+    if (String(t.stage || "").toLowerCase() === "booked") {
+      byId.set(t.id || t.name, t);
+    }
+  });
+  rows
+    .filter(r => r.status === "provisional" || r.status === "unmatched")
+    .forEach(r => {
+      const key = String(r.tripId || r.tripName || "live_trip").trim();
+      if (!byId.has(key)) {
+        const matched = tripCfgs.find(t => t.id === r.tripId);
+        byId.set(key, matched || {
+          id: r.tripId || "live_trip",
+          name: r.tripName || "Active Trip",
+          stage: "Booked",
+          startDate: r.date || "",
+          endDate: r.date || "",
+          currency: r.currency || "",
+          budgetSgd: 0,
+          bookings: "",
+          note: ""
+        });
+      }
+    });
 
-  // 2. Otherwise show the most recent trip that still has provisional or unmatched live entries
-  if (!chosen) {
-    const pendingRows = rows.filter(r => r.status === "provisional" || r.status === "unmatched");
-    if (!pendingRows.length) return "";
-    pendingRows.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
-    const latest = pendingRows[0];
-    chosen = tripCfgs.find(t => t.id === latest.tripId) || {
-      id: latest.tripId || "live_trip",
-      name: latest.tripName || "Active Trip",
-      startDate: latest.date || "",
-      endDate: latest.date || "",
-      currency: latest.currency || "",
-      budgetSgd: 0,
-      note: ""
-    };
-  }
+  const activeTrips = Array.from(byId.values());
+  if (!activeTrips.length) return "";
+
+  const isLiveNow_ = t => Boolean(
+    t.startDate && t.endDate &&
+    todayIso >= shiftIso_(t.startDate, -1) &&
+    todayIso <= shiftIso_(t.endDate, 2)
+  );
+  const distDays_ = t => {
+    const sMs = /^\d{4}-\d{2}-\d{2}$/.test(t.startDate || "") ? Date.parse(t.startDate + "T00:00:00Z") : NaN;
+    const eMs = /^\d{4}-\d{2}-\d{2}$/.test(t.endDate || "") ? Date.parse(t.endDate + "T00:00:00Z") : NaN;
+    if (Number.isFinite(sMs) && Number.isFinite(eMs)) {
+      if (todayMs >= sMs && todayMs <= eMs) return 0;
+      return Math.min(Math.abs(todayMs - sMs), Math.abs(todayMs - eMs)) / msDay;
+    }
+    if (Number.isFinite(sMs)) return Math.abs(todayMs - sMs) / msDay;
+    return 99999;
+  };
+
+  activeTrips.sort((a, b) => {
+    const liveDiff = Number(isLiveNow_(b)) - Number(isLiveNow_(a));
+    if (liveDiff !== 0) return liveDiff;
+    const distDiff = distDays_(a) - distDays_(b);
+    if (distDiff !== 0) return distDiff;
+    return String(a.startDate || "").localeCompare(String(b.startDate || ""));
+  });
+
+  return activeTrips.map(t => renderSingleTripCard_(wb, t, rows, todayIso, shiftIso_)).join("");
+}
+
+function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
+  const msDay = 86400000;
+  const todayMs = Date.parse(todayIso + "T00:00:00Z");
+  const isActiveNow = Boolean(
+    chosen.startDate && chosen.endDate &&
+    todayIso >= shiftIso_(chosen.startDate, -1) &&
+    todayIso <= shiftIso_(chosen.endDate, 2)
+  );
+  const isUpcoming = Boolean(chosen.startDate && todayIso < shiftIso_(chosen.startDate, -1));
+  const formOpen = openTripFormId_ === (chosen.id || "__default__");
 
   const tripRows = rows
     .filter(r => (chosen.id ? r.tripId === chosen.id : r.tripName === chosen.name))
@@ -703,13 +755,14 @@ function renderLiveTripCard_(wb) {
 
   let elapsedDays = 1;
   let totalDays = 1;
+  let daysUntilStart = 0;
   if (/^\d{4}-\d{2}-\d{2}$/.test(chosen.startDate) && /^\d{4}-\d{2}-\d{2}$/.test(chosen.endDate)) {
-    const msDay = 86400000;
     const startMs = Date.parse(chosen.startDate + "T00:00:00Z");
     const endMs = Date.parse(chosen.endDate + "T00:00:00Z");
-    const capMs = Math.min(Date.parse(todayIso + "T00:00:00Z"), endMs);
+    const capMs = Math.min(todayMs, endMs);
     totalDays = Math.max(1, Math.round((endMs - startMs) / msDay) + 1);
     elapsedDays = Math.max(1, Math.min(totalDays, Math.round((capMs - startMs) / msDay) + 1));
+    daysUntilStart = Math.max(0, Math.round((startMs - todayMs) / msDay));
   }
   const dailyPace = onTripTotal / elapsedDays;
 
@@ -730,15 +783,17 @@ function renderLiveTripCard_(wb) {
   const budgetRem = hasBudget ? chosen.budgetSgd - allInTotal : 0;
   const budgetTone = !hasBudget ? "info" : (budgetRem < 0 ? "bad" : (budgetPct >= 80 ? "warn" : "good"));
 
-  // Infer sensible defaults for + Add Charge (trip currency + date clamped to trip window)
+  // Infer sensible defaults for + Add Charge (trip currency + date clamped to trip window or today for upcoming)
   const inferredForeignCcy = chosen.currency
     || (onTripLiveRows.find(r => r.currency && r.currency !== "SGD") || {}).currency
     || (tripRows.find(r => r.currency && r.currency !== "SGD") || {}).currency
     || "SGD";
   const ccyOptions = Array.from(new Set([inferredForeignCcy, "IDR", "SGD", "MYR", "JPY", "THB", "NZD", "AUD", "USD", "EUR", "GBP", "CNY", "KRW", "TWD", "VND", "ZAR"].filter(Boolean)));
   let defaultChargeDate = todayIso;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(chosen.startDate) && defaultChargeDate < chosen.startDate) defaultChargeDate = chosen.startDate;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(chosen.endDate) && defaultChargeDate > chosen.endDate) defaultChargeDate = chosen.endDate;
+  if (!isUpcoming) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(chosen.startDate) && defaultChargeDate < chosen.startDate) defaultChargeDate = chosen.startDate;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(chosen.endDate) && defaultChargeDate > chosen.endDate) defaultChargeDate = chosen.endDate;
+  }
 
   const statusPill_ = st => {
     if (st === "reconciled") return statusBadge("Reconciled", "good");
@@ -746,26 +801,36 @@ function renderLiveTripCard_(wb) {
     return statusBadge("Provisional", "info");
   };
 
+  const borderCls = isActiveNow
+    ? "border-sky-500/45"
+    : (isUpcoming ? "border-emerald-500/35" : "border-amber-500/35");
+  const dotCls = isActiveNow
+    ? "bg-sky-400 animate-pulse"
+    : (isUpcoming ? "bg-emerald-400" : "bg-amber-400");
+  const headerBadge = isActiveNow
+    ? statusBadge(`Live · Day ${elapsedDays}/${totalDays}`, "info")
+    : (isUpcoming ? statusBadge("Booked", "good") : statusBadge("Returned · Awaiting Statement", "warn"));
+
   return `
-    <div class="bg-slate-900 border border-emerald-500/35 rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
+    <div class="bg-slate-900 border ${borderCls} rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
-          <span class="inline-block w-2.5 h-2.5 rounded-full ${isActiveNow ? "bg-emerald-400 animate-pulse" : "bg-sky-400"}"></span>
-          <h2 class="text-sm font-semibold text-slate-100 break-words">Live Trip Spend: ${escHtml_(chosen.name)}</h2>
+          <span class="inline-block w-2.5 h-2.5 shrink-0 rounded-full ${dotCls}"></span>
+          <h2 class="text-sm font-semibold text-slate-100 break-words">${escHtml_(chosen.name)}</h2>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-xs text-slate-400 max-w-full min-w-0">
-          ${chosen.startDate && chosen.endDate ? `<span>${escHtml_(chosen.startDate)} → ${escHtml_(chosen.endDate)}</span>` : ""}
-          ${isActiveNow ? statusBadge(`Day ${elapsedDays}/${totalDays}`, "good") : statusBadge("Awaiting Statement", "info")}
+          ${chosen.startDate && chosen.endDate ? `<span class="tabular-nums">${escHtml_(chosen.startDate)} → ${escHtml_(chosen.endDate)}</span>` : ""}
+          ${headerBadge}
           ${unmCount > 0 ? statusBadge(`${unmCount} Unmatched`, "warn") : ""}
-          <button type="button" onclick="toggleLiveTripForm_()" class="min-h-[34px] px-2.5 py-1 rounded-lg ${liveTripFormOpen_ ? "bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700" : "bg-emerald-700 hover:bg-emerald-600 text-white"} text-xs font-semibold transition">
-            ${liveTripFormOpen_ ? "Close" : "+ Add Charge"}
+          <button type="button" data-trip-id="${escHtml_(chosen.id || "__default__")}" onclick="toggleLiveTripForm_(this.dataset.tripId)" class="min-h-[34px] px-2.5 py-1 rounded-lg ${formOpen ? "bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700" : "bg-emerald-700 hover:bg-emerald-600 text-white"} text-xs font-semibold transition">
+            ${formOpen ? "Close" : "+ Add Charge"}
           </button>
         </div>
       </div>
 
-      ${liveTripFormOpen_ ? `
+      ${formOpen ? `
         <div class="fc-surface-2 border border-slate-700/90 rounded-xl p-3 space-y-2.5">
-          <div class="text-xs font-semibold text-slate-200">Quick-Log Card Charge (UOB / OCBC / Non-Email Taps)</div>
+          <div class="text-xs font-semibold text-slate-200">Quick-Log Card Charge (${escHtml_(chosen.name)})</div>
           <div class="grid grid-cols-2 sm:grid-cols-12 gap-2">
             <select id="ltInpSource" aria-label="Card or payment source" class="col-span-1 sm:col-span-2 min-w-0 w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100">
               <option value="UOB" selected>UOB</option>
@@ -779,14 +844,14 @@ function renderLiveTripCard_(wb) {
             <select id="ltInpCcy" aria-label="Transaction currency" class="col-span-1 sm:col-span-2 min-w-0 w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100">
               ${ccyOptions.map(c => `<option value="${escHtml_(c)}" ${c === inferredForeignCcy ? "selected" : ""}>${escHtml_(c)}</option>`).join("")}
             </select>
-            <input id="ltInpAmt" aria-label="Amount in selected currency" type="number" inputmode="decimal" step="any" min="0" placeholder="Amount (e.g. 450000)" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('ltBtnSave').click();}" class="col-span-2 sm:col-span-3 min-w-0 w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 tabular-nums" />
-            <input id="ltInpMerch" aria-label="Merchant or note" type="text" maxlength="80" placeholder="Merchant (e.g. Nusantara)" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('ltBtnSave').click();}" class="col-span-2 sm:col-span-3 min-w-0 w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100" />
+            <input id="ltInpAmt" aria-label="Amount in selected currency" type="number" inputmode="decimal" step="any" min="0" placeholder="Amount (e.g. 450)" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('ltBtnSave').click();}" class="col-span-2 sm:col-span-3 min-w-0 w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 tabular-nums" />
+            <input id="ltInpMerch" aria-label="Merchant or note" type="text" maxlength="80" placeholder="Merchant (e.g. Motorhome / Hotel)" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('ltBtnSave').click();}" class="col-span-2 sm:col-span-3 min-w-0 w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100" />
             <input id="ltInpDate" aria-label="Transaction date" type="date" value="${escHtml_(defaultChargeDate)}" class="col-span-2 sm:col-span-2 min-w-0 w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100" />
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
             <span>Converts to S$ automatically &amp; reconciles when your statement arrives.</span>
             <div class="flex flex-wrap items-center gap-2">
-              <button type="button" onclick="toggleLiveTripForm_()" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium transition">Cancel</button>
+              <button type="button" data-trip-id="${escHtml_(chosen.id || "__default__")}" onclick="toggleLiveTripForm_(this.dataset.tripId)" class="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium transition">Cancel</button>
               <button id="ltBtnSave" type="button" data-trip-id="${escHtml_(chosen.id)}" data-trip-name="${escHtml_(chosen.name)}" onclick="submitLiveTripCharge_(this.dataset.tripId, this.dataset.tripName)" class="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">Save Charge</button>
             </div>
           </div>
@@ -794,16 +859,27 @@ function renderLiveTripCard_(wb) {
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         ${kpi({
-          label: preBookedTotal > 0 ? "All-In Trip Total" : "Live Spent So Far",
+          label: isUpcoming ? "Pre-Booked / Tagged" : (preBookedTotal > 0 ? "All-In Trip Total" : "Live Spent So Far"),
           value: fmt(allInTotal),
-          sub: preBookedTotal > 0
-            ? `Pre-booked ${fmt0(preBookedTotal)} + On-trip ${fmt0(stmtTripTotal > 0 ? unrecOnTripTotal : onTripTotal)} (${provCount} live)`
-            : (tripRows.length
-              ? `${tripRows.length} item${tripRows.length === 1 ? "" : "s"} (${provCount} live${recCount ? ` • ${recCount} matched` : ""})`
-              : "No live emails or manual charges yet"),
+          sub: isUpcoming
+            ? ((tripRows.length || stmtTripRows.length)
+              ? `${stmtTripRows.length} stmt • ${tripRows.length} live logged`
+              : "Awaiting statement or manual pre-bookings")
+            : (preBookedTotal > 0
+              ? `Pre-booked ${fmt0(preBookedTotal)} + On-trip ${fmt0(stmtTripTotal > 0 ? unrecOnTripTotal : onTripTotal)} (${provCount} live)`
+              : (tripRows.length
+                ? `${tripRows.length} item${tripRows.length === 1 ? "" : "s"} (${provCount} live${recCount ? ` • ${recCount} matched` : ""})`
+                : "No live emails or manual charges yet")),
           tone: "good"
         })}
-        ${kpi({
+        ${isUpcoming ? kpi({
+          label: "Countdown & Refs",
+          value: `In ${daysUntilStart} day${daysUntilStart === 1 ? "" : "s"}`,
+          sub: chosen.bookings
+            ? `<span class="text-emerald-300 font-medium break-words">${escHtml_(chosen.bookings)}</span>`
+            : `${totalDays} day${totalDays === 1 ? "" : "s"}${chosen.currency ? ` · ${escHtml_(chosen.currency)}` : ""}`,
+          tone: "info"
+        }) : kpi({
           label: "On-Trip Daily Pace",
           value: `${fmt0(dailyPace)}<span class="text-xs font-normal text-slate-400">/day</span>`,
           sub: `${fmt0(onTripTotal)} on-trip across ${elapsedDays} of ${totalDays} day${totalDays === 1 ? "" : "s"}`,
@@ -814,7 +890,7 @@ function renderLiveTripCard_(wb) {
           value: hasBudget ? fmt0(chosen.budgetSgd) : "No cap set",
           sub: hasBudget
             ? `<span class="${budgetRem >= 0 ? "text-emerald-300" : "text-rose-300"}">${budgetRem >= 0 ? `${fmt0(budgetRem)} left` : `${fmt0(Math.abs(budgetRem))} over`} (${Math.round((allInTotal / chosen.budgetSgd) * 100)}%)</span>`
-            : "Set budget_sgd in trip config to track pace",
+            : "Set Budget (SGD) in the Trips tab to track pace",
           tone: budgetTone
         })}
       </div>
@@ -872,8 +948,9 @@ function renderLiveTripCard_(wb) {
           </div>
         </details>` : ""}
 
+      ${chosen.note ? `<p class="text-xs text-slate-400 leading-relaxed pt-1 border-t border-slate-800/70 break-words">${escHtml_(chosen.note)}</p>` : `
       <p class="text-xs text-slate-400 leading-relaxed">
         Auto-reads MariBank, Trust ATM, Grab &amp; hotel/flight/tour booking emails daily at 12am SGT. Tap <strong class="text-slate-300">+ Add Charge</strong> for in-person UOB/OCBC taps — everything reconciles automatically on monthly statement sync.
-      </p>
+      </p>`}
     </div>`;
 }
