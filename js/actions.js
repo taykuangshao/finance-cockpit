@@ -826,25 +826,6 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
     ? statusBadge(`Live · Day ${elapsedDays}/${totalDays}`, "info")
     : (isUpcoming ? statusBadge("Booked", "good") : statusBadge("Returned · Awaiting Statement", "warn"));
 
-  const settlementHtml = (hasExpSot && (exp.ksPaid > 0 || exp.mlPaid > 0 || exp.togetherPaid > 0)) ? (() => {
-    const net = Number(exp.mlOwesKs || 0);
-    const netBadge = Math.abs(net) < 0.5
-      ? `<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-semibold">Settled ✓</span>`
-      : (net > 0
-        ? `<span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 font-semibold tabular-nums">ML owes KS ${fmt(net)}</span>`
-        : `<span class="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/35 font-semibold tabular-nums">KS owes ML ${fmt(Math.abs(net))}</span>`);
-    return `
-      <div class="rounded-lg fc-surface-2 border border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300 tabular-nums">
-          <span class="font-semibold text-slate-200">2/3–1/3 Split</span>
-          <span>KS paid <strong class="text-slate-100">${fmt(exp.ksPaid)}</strong></span>
-          <span>ML paid <strong class="text-slate-100">${fmt(exp.mlPaid)}</strong></span>
-          ${exp.togetherPaid > 0 ? `<span>Together <strong class="text-slate-100">${fmt(exp.togetherPaid)}</strong></span>` : ""}
-        </div>
-        ${netBadge}
-      </div>`;
-  })() : "";
-
   return `
     <div class="bg-slate-900 border ${borderCls} rounded-xl p-4 space-y-3 shadow-sm shadow-black/25">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -932,8 +913,6 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
         })}
       </div>
 
-      ${settlementHtml}
-
       ${hasBudget ? progressBar({ pct: budgetPct, tone: budgetTone, height: "h-2" }) : ""}
 
       ${sourcePills.length ? `
@@ -955,9 +934,8 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
                 <div class="min-w-0 space-y-0.5">
                   <div class="font-medium text-slate-100 break-words">${escHtml_(it.item)}</div>
                   <div class="flex flex-wrap items-center gap-1.5 text-slate-400">
-                    ${it.date ? `<span>${escHtml_(it.date)}</span><span>•</span>` : ""}
-                    <span>${escHtml_(it.payer)}</span>
-                    ${it.category ? `<span>• ${escHtml_(it.category)}</span>` : ""}
+                    ${it.date ? `<span>${escHtml_(it.date)}</span>` : ""}
+                    ${it.category ? `${it.date ? "<span>•</span>" : ""}<span>${escHtml_(it.category)}</span>` : ""}
                     ${it.card ? `<span>• ${escHtml_(it.card)}</span>` : ""}
                     ${it.ref ? `<span>• ${escHtml_(it.ref)}</span>` : ""}
                     ${it.currency && it.currency !== "SGD" ? `<span>• ${escHtml_(it.currency)} ${Number(it.nativeAmount || 0).toLocaleString("en-SG", { maximumFractionDigits: 2 })}</span>` : ""}

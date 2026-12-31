@@ -55,7 +55,8 @@ function renderTravelTab(wb) {
         banks: String(t.banks || "").trim(),
         verdict: String(t.verdict || t.stage || "").trim(),
         bookings: String(t.bookings || "").trim(),
-        note: String(t.note || "").trim()
+        note: String(t.note || "").trim(),
+        expenseSheetUrl: String(t.expenseSheetUrl || "").trim()
       }))
     : (wb.cardRules || [])
         .filter(r => r.shortName === "__TRIPCFG__")
@@ -74,7 +75,8 @@ function renderTravelTab(wb) {
           banks: "",
           verdict: String(r.verdict || "Booked").trim(),
           bookings: "",
-          note: String(r.rule || "").trim()
+          note: String(r.rule || "").trim(),
+          expenseSheetUrl: ""
         }));
 
   const activeTripCardsHtml = renderActiveTripCards_(wb);
@@ -104,10 +106,13 @@ function renderTravelTab(wb) {
         ${completedTrips.map(t => {
           const tagged = tripSpendTotal_(t.name);
           return `
-          <div class="rounded-lg fc-surface-2 border border-slate-800 p-3 text-xs space-y-1 min-w-0">
+          <div class="rounded-lg fc-surface-2 border border-slate-800 p-3 text-xs space-y-1.5 min-w-0">
             <div class="flex flex-wrap items-center justify-between gap-1.5">
               <span class="font-semibold text-slate-100 break-words">${escHtml_(t.name)}</span>
-              ${renderStageChip_(tripStageMeta_("Completed", t.startDate, t.endDate))}
+              <div class="flex flex-wrap items-center gap-1.5">
+                ${t.expenseSheetUrl ? `<a href="${escHtml_(t.expenseSheetUrl)}" target="_blank" rel="noopener" class="text-[11px] font-semibold text-sky-300 hover:underline">Expense Sheet ↗</a>` : ""}
+                ${renderStageChip_(tripStageMeta_("Completed", t.startDate, t.endDate))}
+              </div>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-slate-400 tabular-nums">
               <span>${escHtml_(t.startDate)}${t.endDate ? ` → ${escHtml_(t.endDate)}` : ""}${t.currency ? ` · ${escHtml_(t.currency)}` : ""}</span>
