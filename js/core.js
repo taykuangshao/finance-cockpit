@@ -84,7 +84,7 @@ function inferBadgeTone_(text) {
   if (s.includes("CUT") || s.includes("Cancel") || s.includes("Over") || s.includes("Cut") || s.includes("Waive") || s.includes("WAIVE") || s.includes("FULL") || s.includes("Avoid") || s.includes("Gap") || s.includes("Liability") || s.includes("Missing")) {
     return "bad";
   }
-  if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core") || s.includes("Sweet Spot") || s.includes("Best Non-KF") || s.includes("Best 2-Pax") || s.includes("Almost Ready") || s.includes("Covered") || s.includes("Liquid") || s.includes("Ported") || s.includes("Verified") || s.includes("Household") || s.includes("0 exp")) {
+  if (s.includes("KEEP") || s === "On Track" || s.includes("GOOD") || s.startsWith("Core") || s.includes("Sweet Spot") || s.includes("Best Non-KF") || s.includes("Best 2-Pax") || s.includes("Almost Ready") || s.includes("Covered") || s.includes("Liquid") || s.includes("Ported") || s.includes("Verified") || s.includes("Household") || s.includes("0 exp") || s.includes("Booked") || s.includes("Completed")) {
     return "good";
   }
   if (s.includes("Tactical") || s.includes("Max Value") || s.includes("Balanced") || s.includes("Joint") || s.includes("Primary Goal") || s.includes("Partner Arbitrage") || s.includes("Pay Cash") || s.includes("Work-Boosted") || s.includes("Locked") || s.includes("Personal") || s.includes("Fixed") || s.includes("Subscription")) {

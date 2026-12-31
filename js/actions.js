@@ -611,17 +611,31 @@ async function deleteLiveTripCharge_(msgId) {
 /* Live Trip Spend Card (powered by Bridge.gs daily 12am SGT Gmail sync + __TRIPCFG__ rows) */
 function renderLiveTripCard_(wb) {
   const rows = Array.isArray(wb.liveTripLedger) ? wb.liveTripLedger : [];
-  const tripCfgs = (wb.cardRules || [])
-    .filter(r => r.shortName === "__TRIPCFG__")
-    .map(r => ({
-      id: String(r.fullName || "").trim(),
-      name: String(r.bank || r.fullName || "Trip").trim(),
-      startDate: String(r.last4 || "").trim(),
-      endDate: String(r.rewardType || "").trim(),
-      currency: String(r.bonusRate || "").trim().toUpperCase(),
-      budgetSgd: Number(r.minSpend || 0),
-      note: String(r.rule || "").trim()
-    }));
+  const tripCfgs = (Array.isArray(wb.trips) && wb.trips.length)
+    ? wb.trips
+        .filter(t => ["booked", "completed"].includes(String(t.stage || "").toLowerCase()))
+        .map(t => ({
+          id: String(t.id || "").trim(),
+          name: String(t.name || t.id || "Trip").trim(),
+          stage: String(t.stage || "Booked").trim(),
+          startDate: String(t.startDate || "").trim(),
+          endDate: String(t.endDate || "").trim(),
+          currency: String(t.currency || "").trim().toUpperCase(),
+          budgetSgd: Number(t.budgetSgd || 0),
+          note: String(t.note || "").trim()
+        }))
+    : (wb.cardRules || [])
+        .filter(r => r.shortName === "__TRIPCFG__")
+        .map(r => ({
+          id: String(r.fullName || "").trim(),
+          name: String(r.bank || r.fullName || "Trip").trim(),
+          stage: String(r.verdict || "booked").trim(),
+          startDate: String(r.last4 || "").trim(),
+          endDate: String(r.rewardType || "").trim(),
+          currency: String(r.bonusRate || "").trim().toUpperCase(),
+          budgetSgd: Number(r.minSpend || 0),
+          note: String(r.rule || "").trim()
+        }));
 
   const todayIso = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const shiftIso_ = (iso, days) => {
