@@ -878,7 +878,7 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
           label: hasExpSot ? "2-Pax Trip Spend (Sheet SOT)" : (isUpcoming ? "Pre-Booked / Tagged" : (preBookedTotal > 0 ? "All-In Trip Total" : "Live Spent So Far")),
           value: fmt(allInTotal),
           sub: hasExpSot
-            ? `${exp.bookedCount} booked item${exp.bookedCount === 1 ? "" : "s"}${exp.plannedSgd > 0 ? ` • +${fmt0(exp.plannedSgd)} planned` : ""}`
+            ? `${expItems.length} item${expItems.length === 1 ? "" : "s"} in Expense Sheet`
             : (isUpcoming
               ? ((tripRows.length || stmtTripRows.length)
                 ? `${stmtTripRows.length} stmt • ${tripRows.length} live logged`
@@ -937,14 +937,10 @@ function renderSingleTripCard_(wb, chosen, rows, todayIso, shiftIso_) {
                     ${it.date ? `<span>${escHtml_(it.date)}</span>` : ""}
                     ${it.category ? `${it.date ? "<span>•</span>" : ""}<span>${escHtml_(it.category)}</span>` : ""}
                     ${it.card ? `<span>• ${escHtml_(it.card)}</span>` : ""}
-                    ${it.ref ? `<span>• ${escHtml_(it.ref)}</span>` : ""}
                     ${it.currency && it.currency !== "SGD" ? `<span>• ${escHtml_(it.currency)} ${Number(it.nativeAmount || 0).toLocaleString("en-SG", { maximumFractionDigits: 2 })}</span>` : ""}
                   </div>
                 </div>
-                <div class="text-right tabular-nums space-y-1 shrink-0">
-                  <div class="font-semibold text-slate-100">${fmt(it.sgd)}</div>
-                  <div>${statusPill_(it.status)}</div>
-                </div>
+                <div class="text-right tabular-nums shrink-0 font-semibold text-slate-100">${fmt(it.sgd)}</div>
               </div>`).join("")}
             ${!expItems.length ? tripRows.map(r => `
               <div class="py-2 flex items-start justify-between gap-2 text-xs">
